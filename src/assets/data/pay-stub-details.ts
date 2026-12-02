@@ -63,7 +63,7 @@ export interface IncomeDetails {
     dentalDeduction: number; // Optional dental deduction amount
     visionDeduction: number; // Optional vision deduction amount
     otherDeduction: number; // Optional other deduction amount
-    unionDues: number; // Optional union dues percentage (e.g., 0.01 for 1%)
+    unionDues: number; // Optional union dues, a fraction of REGULAR pay (0.01 for 1%); overtime and bonus are not counted
     periodStartDate: Date;
     periodEndDate: Date;
     periodPayDate: Date;

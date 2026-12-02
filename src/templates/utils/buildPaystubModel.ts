@@ -212,10 +212,12 @@ const figuresForPeriod = (store: PayStubDetails): PeriodFigures => {
   const otherEarnings = num(incomeDetails.bonusAmount);
   const grossPay = regularPay + overtimePay + otherEarnings;
 
-  // 401(k) and union dues are stored as a FRACTION of gross pay (the Earnings step takes a
-  // percentage: 5% is saved as 0.05), so the dollar amount is that fraction of this period's gross.
+  // 401(k) and union dues are stored as a FRACTION (the Earnings step takes a percentage: 5% is
+  // saved as 0.05). The 401(k) is that fraction of this period's gross. Union dues are that
+  // fraction of REGULAR pay only (rate × hours, or the salary for the period): overtime and
+  // bonus are not counted (owner's decision, 2026-12-02).
   const retirement401k = grossPay * rateOfGross(incomeDetails.deduction401k);
-  const unionDues = grossPay * rateOfGross(incomeDetails.unionDues);
+  const unionDues = regularPay * rateOfGross(incomeDetails.unionDues);
 
   // --- Taxes ---
   // The 401(k) is a traditional, pre-tax contribution: income tax is withheld on gross less it.
