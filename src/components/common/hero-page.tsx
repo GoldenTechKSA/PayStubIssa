@@ -1,6 +1,7 @@
 import React from "react";
 import { useNavigate } from "react-router-dom";
-import { Box, Container, Grid, Typography, Button, Stack, Chip, Card, CardContent, Divider } from "@mui/material";
+import { Box, Container, Grid, Typography, Button, Stack, Card, CardContent, Divider, Link, Paper } from "@mui/material";
+import { alpha } from "@mui/material/styles";
 import CalculateIcon from "@mui/icons-material/Calculate";
 import LockIcon from "@mui/icons-material/Lock";
 import BoltIcon from "@mui/icons-material/Bolt";
@@ -18,9 +19,9 @@ import { CORE_DISCLAIMER, TEMPLATE_COUNT } from "constants/business-info";
 // is what the tax engine actually does. Template counts come from TEMPLATE_COUNT, which a test
 // pins to template-configs.json, so the number on this page cannot drift from the gallery.
 const TRUST = [
-  { icon: <LockIcon color="primary" />, label: "Private by design — your pay stub data never leaves your browser" },
-  { icon: <CalculateIcon color="primary" />, label: "Real federal, state & FICA tax math" },
-  { icon: <BoltIcon color="primary" />, label: "Instant PDF & print" },
+  { Icon: LockIcon, title: "Private by design", detail: "Your pay stub data never leaves your browser" },
+  { Icon: CalculateIcon, title: "Real tax math", detail: "Federal, state & FICA, calculated for you" },
+  { Icon: BoltIcon, title: "Instant PDF & print", detail: "A print-ready US Letter PDF, one page per stub" },
 ];
 
 const STEPS = [
@@ -46,36 +47,106 @@ const INCLUDED = [
   "Print-ready US Letter PDF, one page per stub",
 ];
 
-// The price, in view before any scrolling, right beside the button that starts the wizard. It
-// reads the server's price (contexts/price-context.tsx) and is simply absent in the rare case
-// that price is not known — never a guessed number.
-const PriceBadge: React.FC<{ label: string }> = ({ label }) => (
-  <Stack
-    direction="row"
-    alignItems="center"
-    spacing={1.25}
-    aria-label={`${label} per pay stub, no subscription`}
-    sx={{
-      px: 2,
-      py: 0.75,
-      borderRadius: 2,
-      border: 2,
-      borderColor: "success.main",
-      bgcolor: "background.paper",
-      alignSelf: { xs: "flex-start", sm: "center" },
-    }}
-  >
-    <Typography
-      component="span"
-      sx={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 700, fontSize: "1.75rem", lineHeight: 1, color: "success.main" }}
+// The offer, in view before any scrolling: the price of one stub and the two ways to start, in
+// one card, so the price and the action read as a single unit. Every number is the server's
+// (contexts/price-context.tsx); when it is not known the card says how the pricing works and
+// names no amount — never a guessed number.
+const OfferCard: React.FC = () => {
+  const navigate = useNavigate();
+  const { label: price, fromLabel } = usePrice();
+
+  return (
+    <Paper
+      variant="outlined"
+      sx={{
+        p: { xs: 2.5, sm: 3 },
+        borderRadius: 2,
+        borderColor: "divider",
+        boxShadow: t => `0 8px 24px ${alpha(t.palette.primary.main, 0.1)}`,
+      }}
     >
-      {label}
-    </Typography>
-    <Box sx={{ lineHeight: 1.2 }}>
-      <Typography component="span" variant="body2" sx={{ display: "block", fontWeight: 600 }}>per pay stub</Typography>
-      <Typography component="span" variant="caption" color="text.secondary" sx={{ display: "block" }}>no subscription</Typography>
-    </Box>
-  </Stack>
+      <Grid container spacing={3} alignItems="center">
+        <Grid size={{ xs: 12, sm: 6 }}>
+          <Stack spacing={1} alignItems="flex-start">
+            <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 600, lineHeight: 1.4, letterSpacing: "0.08em" }}>
+              One pay stub
+            </Typography>
+            {price ? (
+              <>
+                <Box role="group" aria-label={`${price} per pay stub, no subscription`}>
+                  <Typography
+                    component="span"
+                    sx={{ display: "block", fontFamily: "'IBM Plex Mono', monospace", fontWeight: 700, fontSize: { xs: "2.5rem", sm: "2.875rem" }, lineHeight: 1 }}
+                  >
+                    {price}
+                  </Typography>
+                </Box>
+                <Typography variant="body2" color="text.secondary">Pay once. No subscription.</Typography>
+              </>
+            ) : (
+              <Typography variant="h6" component="p">Pay per stub, no subscription</Typography>
+            )}
+            {fromLabel && (
+              <Typography
+                component="span"
+                variant="body2"
+                sx={{
+                  px: 1.25,
+                  py: 0.5,
+                  borderRadius: 99,
+                  fontWeight: 600,
+                  color: "success.dark",
+                  bgcolor: t => alpha(t.palette.success.main, 0.12),
+                }}
+              >
+                Bundles from {fromLabel} each
+              </Typography>
+            )}
+          </Stack>
+        </Grid>
+        <Grid size={{ xs: 12, sm: 6 }}>
+          <Stack spacing={1.25}>
+            <Button fullWidth size="large" variant="contained" endIcon={<ArrowForwardIcon />} onClick={() => navigate("/create")}>
+              Get started today
+            </Button>
+            <BundleButton placement="hero" fullWidth />
+            <Link href="#how-it-works" underline="hover" variant="body2" sx={{ fontWeight: 600, textAlign: "center", py: 0.75 }}>
+              See how it works
+            </Link>
+          </Stack>
+        </Grid>
+      </Grid>
+    </Paper>
+  );
+};
+
+// The three promises as one band across the hero: three across on a desktop, stacked on a phone,
+// each with its icon, a short title and one line of detail.
+const TrustBand: React.FC = () => (
+  <Paper variant="outlined" sx={{ borderRadius: 2, borderColor: "divider" }}>
+    <Grid container>
+      {TRUST.map(({ Icon, title, detail }, i) => (
+        <Grid
+          key={title}
+          size={{ xs: 12, md: 4 }}
+          // The colour is written into each border: a separate borderColor is reset by the
+          // border shorthands inside the breakpoint rules, which left the dividers black.
+          sx={i === 0 ? undefined : t => ({
+            borderTop: { xs: `1px solid ${t.palette.divider}`, md: "none" },
+            borderLeft: { xs: "none", md: `1px solid ${t.palette.divider}` },
+          })}
+        >
+          <Stack direction="row" spacing={1.5} alignItems="center" sx={{ px: 3, py: 2 }}>
+            <Icon color="primary" sx={{ fontSize: 26 }} />
+            <Box>
+              <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.3 }}>{title}</Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ fontSize: "0.8125rem", lineHeight: 1.4 }}>{detail}</Typography>
+            </Box>
+          </Stack>
+        </Grid>
+      ))}
+    </Grid>
+  </Paper>
 );
 
 const HeroPage: React.FC = () => {
@@ -87,41 +158,29 @@ const HeroPage: React.FC = () => {
       {/* Hero */}
       <Box sx={{ background: "linear-gradient(135deg, #F8FAFC 0%, #EAF1FE 100%)", py: { xs: 6, md: 10 } }}>
         <Container maxWidth="lg">
-          <Grid container spacing={6} alignItems="center">
-            <Grid size={{ xs: 12, md: 6 }}>
-              <Typography variant="h2" component="h1" sx={{ fontWeight: 700, fontSize: { xs: "2rem", md: "3rem" }, mb: 2 }}>
-                Effortlessly generate accurate pay stubs
-              </Typography>
-              <Typography variant="h6" component="p" sx={{ color: "text.secondary", fontWeight: 400, mb: 3 }}>
-                Create a professional pay stub in minutes — with federal, state and FICA taxes calculated
-                for you — and download a print-ready PDF.{" "}
-                {price ? `${price} for one stub, less each when you bundle` : "Pay per stub"}, no subscription.
-              </Typography>
-              <Stack direction={{ xs: "column", sm: "row" }} spacing={2} flexWrap="wrap" useFlexGap sx={{ mb: 3 }}>
-                <Button size="large" variant="contained" endIcon={<ArrowForwardIcon />} onClick={() => navigate("/create")}>
-                  Get started today
-                </Button>
-                {price && <PriceBadge label={price} />}
-                <BundleButton placement="hero" />
-                <Button size="large" variant="outlined" href="#how-it-works">
-                  How it works
-                </Button>
-              </Stack>
-              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                {TRUST.map(t => (
-                  <Chip key={t.label} icon={t.icon as React.ReactElement} label={t.label} variant="outlined" sx={{ bgcolor: "background.paper" }} />
-                ))}
-              </Stack>
+          <Stack spacing={{ xs: 4, md: 5 }}>
+            <Grid container spacing={6} alignItems="center">
+              <Grid size={{ xs: 12, md: 6 }}>
+                <Typography variant="h2" component="h1" sx={{ fontWeight: 700, fontSize: { xs: "2rem", md: "3rem" }, mb: 2 }}>
+                  Effortlessly generate accurate pay stubs
+                </Typography>
+                <Typography variant="h6" component="p" sx={{ color: "text.secondary", fontWeight: 400, mb: 3 }}>
+                  Create a professional pay stub in minutes, with federal, state and FICA taxes calculated
+                  for you, and download a print-ready PDF.
+                </Typography>
+                <OfferCard />
+              </Grid>
+              <Grid size={{ xs: 12, md: 6 }}>
+                <Box
+                  component="img"
+                  src={HeroImage}
+                  alt="Sample professional pay stub generated with PayStubIssa"
+                  sx={{ width: "100%", height: "auto", borderRadius: 3, boxShadow: 3 }}
+                />
+              </Grid>
             </Grid>
-            <Grid size={{ xs: 12, md: 6 }}>
-              <Box
-                component="img"
-                src={HeroImage}
-                alt="Sample professional pay stub generated with PayStubIssa"
-                sx={{ width: "100%", height: "auto", borderRadius: 3, boxShadow: 3 }}
-              />
-            </Grid>
-          </Grid>
+            <TrustBand />
+          </Stack>
         </Container>
       </Box>
 

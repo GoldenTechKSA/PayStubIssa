@@ -132,7 +132,7 @@ const renderPage = (ui: React.ReactElement, stampedTiers: PriceTier[] | null) =>
   );
 
 describe('home page price', () => {
-  it('shows the server price in the badge beside the main button and in the pricing card', () => {
+  it('shows the server price in the offer card of the hero and in the pricing card', () => {
     renderPage(<HeroPage />, DEARER);
     expect(screen.getByLabelText('$10.99 per pay stub, no subscription')).toBeTruthy();
     expect(screen.getAllByText('$10.99').length).toBeGreaterThanOrEqual(2);
@@ -141,8 +141,9 @@ describe('home page price', () => {
   it('keeps the single-stub price up front and says bundles cost less', () => {
     renderPage(<HeroPage />, TIERS);
     expect(screen.getByLabelText('$8.99 per pay stub, no subscription')).toBeTruthy();
-    expect(screen.getByText(/\$8\.99 for one stub, less each when you bundle/)).toBeTruthy();
-    expect(screen.getByText(/from \$5\.99 each/)).toBeTruthy();
+    // The bundle price shows twice: in the hero's offer card and in the pricing card.
+    expect(screen.getByText('Bundles from $5.99 each')).toBeTruthy();
+    expect(screen.getAllByText(/from \$5\.99 each/)).toHaveLength(2);
   });
 
   it('offers an orange "Bundle and Save" way to the Offers page, by the main button and in the pricing card', () => {
