@@ -110,15 +110,33 @@ describe('buildPaystubModel', () => {
     expect(m.retirement401kYTD).toBeCloseTo(20 * multiplier + 3.5, 5);
   });
 
-  it('turns the 401(k) and union dues percentages into dollar amounts of gross pay', () => {
+  it('turns the 401(k) percentage into dollars of gross pay and the union dues percentage into dollars of regular pay', () => {
     const m = buildPaystubModel(makeStore({ deduction401k: 0.05, unionDues: 0.01, otherDeduction: 12 }));
-    expect(m.retirement401k).toBeCloseTo(58.75, 5);  // 5% of 1,175
-    expect(m.unionDues).toBeCloseTo(11.75, 5);       // 1% of 1,175
+    expect(m.retirement401k).toBeCloseTo(58.75, 5);  // 5% of the 1,175 gross
+    expect(m.unionDues).toBeCloseTo(10, 5);          // 1% of the 1,000 regular pay: no overtime, no bonus
     // Union dues print on the catch-all "Other" line unless a template gives them their own row.
-    expect(m.otherDeductions).toBeCloseTo(23.75, 5);
+    expect(m.otherDeductions).toBeCloseTo(22, 5);
     expect(m.otherDeductionsExUnion).toBe(12);
-    expect(m.totalDeductions).toBeCloseTo(50 + 10 + 5 + 12 + 58.75 + 11.75, 5);
+    expect(m.totalDeductions).toBeCloseTo(50 + 10 + 5 + 12 + 58.75 + 10, 5);
     expect(m.netPay).toBeCloseTo(m.grossPay - m.totalTaxes - m.totalDeductions, 5);
+  });
+
+  it('charges union dues on regular pay only: overtime and a bonus do not raise them, and they stay after-tax', () => {
+    const plain = buildPaystubModel(makeStore({ unionDues: 0.02, overtimeHours: 0, bonusAmount: 0 }));
+    const extras = buildPaystubModel(makeStore({ unionDues: 0.02 }));
+    expect(plain.unionDues).toBeCloseTo(20, 5);      // 2% of 25 × 40
+    expect(extras.unionDues).toBeCloseTo(20, 5);     // the 75 overtime and the 100 bonus are not counted
+
+    const salaried = buildPaystubModel(makeStore({
+      unionDues: 0.02, wageType: 'Salary', annualSalary: 52000, hourlyRate: 0, hoursWorked: 0,
+      overtimeRate: 0, overtimeHours: 0, bonusAmount: 300,
+    }));
+    expect(salaried.unionDues).toBeCloseTo(20, 5);   // 2% of the 1,000 salary for the week, not of 1,300
+
+    // After-tax: the dues change no tax line.
+    const noDues = buildPaystubModel(makeStore({ unionDues: 0 }));
+    expect(extras.totalTaxes).toBeCloseTo(noDues.totalTaxes, 5);
+    expect(extras.netPay).toBeCloseTo(noDues.netPay - 20, 5);
   });
 
   it('takes the 401(k) out before income tax, but not before Social Security or Medicare', () => {

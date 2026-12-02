@@ -76,7 +76,7 @@ const EarningsStep: React.FC<StepProps> = ({ onNext, onBack }) => {
   const [edits, setEdits] = useState<CardEdit[]>(() => (income.stubOverrides ?? []).map(toCardEdit));
   const [open, setOpen] = useState<Record<number, boolean>>({});
 
-  // Stored as a fraction of gross (0.05 = 5%); see rateOfGross for why out-of-range values read as none.
+  // Stored as a fraction (0.05 = 5%; of gross for the 401(k), of regular pay for union dues); see rateOfGross for why out-of-range values read as none.
   const saved401k = rateOfGross(income.deduction401k);
   const savedUnion = rateOfGross(income.unionDues);
   const hasDeductions = !!(income.medicalDeduction || income.dentalDeduction || income.visionDeduction || income.otherDeduction || saved401k || savedUnion);
@@ -208,8 +208,10 @@ const EarningsStep: React.FC<StepProps> = ({ onNext, onBack }) => {
 
   const pctOk = (s: string) => n(s) >= 0 && n(s) <= 100;
   const isValid = cards.every(card => Object.keys(card.problems).length === 0) && pctOk(d401kPct) && pctOk(unionPct);
-  // The gross the 401(k) and union-dues hints are worked out on: the most recent stub's.
+  // What the percentage hints are worked out on, both from the most recent stub: the 401(k) on
+  // its gross, union dues on its regular pay alone (no overtime, no bonus), as in the model.
   const grossForPct = cards[0].gross;
+  const regularForPct = cards[0].regularPay;
 
   const handleWageType = (_: React.MouseEvent<HTMLElement>, value: string | null) => {
     if (!value) return;
@@ -316,7 +318,7 @@ const EarningsStep: React.FC<StepProps> = ({ onNext, onBack }) => {
               <TextField
                 fullWidth label="Union dues" type="number" value={unionPct} onChange={e => setUnionPct(e.target.value)}
                 error={!pctOk(unionPct)}
-                helperText={!pctOk(unionPct) ? PCT_ERROR : unionPct ? `≈ ${formatCurrency((grossForPct * n(unionPct)) / 100)} ${pctScope}` : "Percentage of gross pay"}
+                helperText={!pctOk(unionPct) ? PCT_ERROR : unionPct ? `≈ ${formatCurrency((regularForPct * n(unionPct)) / 100)} ${pctScope}, on regular pay only` : "Percentage of regular pay (no overtime or bonus)"}
                 InputProps={pct} inputProps={{ min: 0, max: 100, step: "any" }}
               />
             </Grid>
