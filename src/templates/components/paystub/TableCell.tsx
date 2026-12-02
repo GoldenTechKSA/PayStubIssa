@@ -8,6 +8,7 @@ import React from 'react';
 import { PaystubModel } from 'assets/data/pay-stub-details';
 import type { TableCellConfig, CellFormat } from './types';
 import { formatCurrency, formatNumber, formatDate } from './utils';
+import { evaluateArithmetic } from './arithmetic';
 
 interface TableCellProps {
   config: TableCellConfig;
@@ -90,27 +91,6 @@ const isRenderableImage = (src: string): boolean =>
   /^https?:\/\//i.test(src) ||
   /\.(png|jpe?g|gif|svg|webp)$/i.test(src);
 
-// Helper: Safe arithmetic evaluator - only allows numbers, operators, parentheses
-const safeEvaluate = (expression: string): number => {
-  // Remove whitespace for easier validation
-  const expr = expression.replace(/\s+/g, '');
-  // Strict whitelist: only allow digits, decimal points, operators, parentheses
-  if (!/^[\d.+\-*/()]+$/.test(expr)) {
-    throw new Error(`Invalid characters in formula: ${expression}`);
-  }
-  try {
-    // Use Function constructor with strict mode (safer than eval when input is validated)
-    // eslint-disable-next-line no-new-func
-    const result = Function(`"use strict"; return (${expr})`)();
-    if (typeof result !== 'number' || !isFinite(result)) {
-      throw new Error(`Invalid calculation result: ${result}`);
-    }
-    return result;
-  } catch (e) {
-    throw new Error(`Calculation error in "${expression}": ${e instanceof Error ? e.message : String(e)}`);
-  }
-};
-
 // TableCell Component
 export const TableCell: React.FC<TableCellProps> = ({ config, data }) => {
   const getValue = (): string => {
@@ -133,8 +113,8 @@ export const TableCell: React.FC<TableCellProps> = ({ config, data }) => {
         const evaluatedFormula = config.formula.replace(/\{([^}]+)\}/g, (_, path) => {
           return getNestedValue(data, path.trim());
         });
-        // Step 2: Safely evaluate the resulting arithmetic expression
-        const result = safeEvaluate(evaluatedFormula);
+        // Step 2: Evaluate the resulting arithmetic expression (no eval: see arithmetic.ts)
+        const result = evaluateArithmetic(evaluatedFormula);
         // Step 3: Format. Calculated cells default to currency for back-compat.
         return applyFormat(String(result), config.format ?? 'currency');
       } catch (error) {
