@@ -7,7 +7,7 @@ import type { AuditRow } from '../src/admin/auth-service';
 import { attentionItems } from '../src/admin/metrics/attention';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { CLIENT_CODES, operationsSummary, type StorageProbe } from '../src/admin/metrics/operations';
+import { CLIENT_CODES, ERROR_COUNT_SQL, operationsSummary, type StorageProbe } from '../src/admin/metrics/operations';
 import { recordJob } from '../src/admin/job-runs';
 import { resumHours, rollupRequestHours } from '../src/admin/request-hours';
 import { RequestStats } from '../src/admin/request-stats';
@@ -134,6 +134,26 @@ describe('operationsSummary: errors', () => {
     const hours = ops(db).errorsOverTime;
     expect(hours[0]).toEqual({ at: '2026-12-02T21:00:00.000Z', browser: 1, server: 0 });
     expect(hours.reduce((a, p) => a + p.browser, 0)).toBe(2);
+  });
+
+  it('the per-bucket error count is a covering-index search with no temp B-tree', () => {
+    const db = fresh();
+    for (const codes of [[1901, 1902, 1903], [2103, 2104]]) {
+      const plan = (db.prepare(`EXPLAIN QUERY PLAN ${ERROR_COUNT_SQL(codes)}`).all('2026-12-03T00:00:00.000Z', '2026-12-04T00:00:00.000Z') as { detail: string }[]).map(r => r.detail).join(' | ');
+      expect(plan).toMatch(/COVERING INDEX/);
+      expect(plan).not.toMatch(/TEMP B-TREE/);
+    }
+  });
+
+  it('daily buckets use the exact local day bounds on a DST day', () => {
+    const db = fresh();
+    const ctxDst = { ...ctx, now: () => new Date('2026-03-09T20:00:00Z') };
+    // US spring-forward was 2026-03-08: that local day is 23 hours long (08:00Z to 07:00Z next day)
+    seedEvent(db, { code: 1901, ts: '2026-03-09T06:59:59.000Z', props: { message: 'a' }, level: 'error' });
+    seedEvent(db, { code: 1901, ts: '2026-03-09T07:00:00.000Z', props: { message: 'b' }, level: 'error' });
+    const s = operationsSummary(db, ctxDst, '7d', extra).errorsOverTime;
+    expect(s.find(p => p.at === '2026-03-08')!.browser).toBe(1);
+    expect(s.find(p => p.at === '2026-03-09')!.browser).toBe(1);
   });
 
   it('two [1901] events with the same first 120 characters are one row, message 120 long', () => {
@@ -361,13 +381,36 @@ describe('attention: operations rules', () => {
     expect(att(db).find(i => i.key === 'restarts')!.text).toContain('server logs');
   });
 
-  it('five boots within five minutes (a deploy retry) raise nothing, even with three more deploys', () => {
+  it('five boots in one deploy retry count as one event: with two more deploys that is three events and raises nothing', () => {
     const db = fresh();
     for (let i = 0; i < 5; i++) seedStart(db, ago(3 * HOUR - i * MIN));
     expect(keys(db)).not.toContain('restarts');
     seedStart(db, ago(6 * HOUR));
     seedStart(db, ago(9 * HOUR));
     expect(keys(db)).not.toContain('restarts');
+  });
+
+  it('the five-minute edge: exactly 5 minutes after the first start is the same event, one millisecond later a new one', () => {
+    const build = (gapMs: number) => {
+      const db = fresh();
+      for (const h of [14, 8]) seedStart(db, ago(h * HOUR)); // two events
+      seedStart(db, ago(2 * HOUR)); // the third
+      seedStart(db, new Date(NOW.getTime() - 2 * HOUR + gapMs).toISOString());
+      return keys(db);
+    };
+    expect(build(5 * MIN)).not.toContain('restarts');
+    expect(build(5 * MIN + 1)).toContain('restarts');
+  });
+
+  it('reads at most 2,000 starts and treats reaching that as a crash loop', () => {
+    const db = fresh();
+    const put = db.prepare('INSERT INTO process_starts (at) VALUES (?)');
+    db.transaction(() => {
+      for (let i = 0; i < 2500; i++) put.run(ago(HOUR - i * 1000));
+    })();
+    const item = att(db).find(i => i.key === 'restarts')!;
+    expect(item.level).toBe('warning');
+    expect(item.text).toContain('at least 2000');
   });
 
   it('a crash loop (a start every 2 minutes for an hour) raises a warning', () => {
@@ -456,7 +499,7 @@ describe('hourly summary of request timing', () => {
       if (m % 5 === 0) seedRequests(db, minute, '/b', '5xx', 1, { [(m % 3) + 4]: 1 }, 300);
     }
     const before = [sums('24h', db), sums('7d', db)];
-    for (let i = 0; i < 4; i++) rollupRequestHours(db, NOW); // two days a call
+    for (let i = 0; i < 8; i++) rollupRequestHours(db, NOW); // one day a call
     // 20:00 minus the 5-minute grace is 19:55, so hour 19 is not final yet: the newest summed hour is 18:00
     expect((db.prepare('SELECT MAX(hour) AS h FROM api_request_hourly').get() as { h: string }).h).toBe('2026-12-03T18:00Z');
     expect([sums('24h', db), sums('7d', db)]).toEqual(before);
@@ -523,18 +566,17 @@ describe('hourly summary of request timing', () => {
     expect(sums('24h', db)).toEqual(before);
   });
 
-  it('a long backlog is summed at most two days a call, and figures stay right while it catches up', () => {
+  it('a long backlog is summed at most one day a call, and figures stay right while it catches up', () => {
     const db = fresh();
     for (let d = 0; d < 6; d++) seedRequests(db, minuteOf(NOW.getTime() - (d * 24 + 6) * HOUR), '/a', '2xx', 10 + d, { 0: 10 + d });
     const before = sums('7d', db);
     const hoursSummed = () => (db.prepare('SELECT COUNT(DISTINCT hour) AS n FROM api_request_hourly').get() as { n: number }).n;
-    rollupRequestHours(db, NOW);
-    const first = hoursSummed();
-    expect(first).toBeLessThan(6);
-    expect(sums('7d', db)).toEqual(before);
-    for (let i = 0; i < 5; i++) rollupRequestHours(db, NOW);
-    expect(hoursSummed()).toBe(6);
-    expect(sums('7d', db)).toEqual(before);
+    // one day of hours a call; each seeded day holds one row, in a different day, so it takes one call per row
+    for (let calls = 1; calls <= 6; calls++) {
+      expect(rollupRequestHours(db, NOW)).toBe(1);
+      expect(hoursSummed()).toBe(calls);
+      expect(sums('7d', db)).toEqual(before);
+    }
     expect(rollupRequestHours(db, NOW)).toBe(0);
   });
 });

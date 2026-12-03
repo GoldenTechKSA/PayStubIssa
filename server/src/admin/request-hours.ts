@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3';
 const HOUR_MS = 3600000;
 const GRACE_MS = 5 * 60000;
 const BUCKETS = 10;
-const MAX_DAYS_PER_CALL = 2;
+const MAX_DAYS_PER_CALL = 1;
 const COLS = Array.from({ length: BUCKETS }, (_, i) => `b${i}`);
 
 const SUM_INTO_HOURLY = `INSERT OR REPLACE INTO api_request_hourly (hour, route, status_class, count, sum_ms, max_ms, ${COLS.join(', ')})

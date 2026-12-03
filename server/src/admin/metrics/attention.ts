@@ -33,6 +33,8 @@ export const ATTENTION = {
   restartGapMinutes: 5,
   /** This many restart events in the window is a crash loop rather than deploys. */
   restartEvents: 4,
+  /** Most start rows read per evaluation; reaching it is itself a crash loop (2,000 starts in 24 hours). */
+  restartRowCap: 2000,
 } as const;
 
 export { BOT_UA_EXCEPTIONS, BOT_UA_PATTERNS } from '../visit-classify';
@@ -213,7 +215,10 @@ const diskSpace: Rule = (_d, _c, extra) => {
  * deploys (a few events) raise nothing. (`api.restarts` on the Operations response is a different, plain count.)
  */
 const restarts: Rule = (db, _c, _e, now) => {
-  const rows = db.prepare('SELECT at FROM process_starts WHERE at >= ? AND at <= ? ORDER BY at').all(iso(now - ATTENTION.restartWindowHours * HOUR_MS), iso(now)) as { at: string }[];
+  const rows = db.prepare('SELECT at FROM process_starts WHERE at >= ? AND at <= ? ORDER BY at LIMIT ?').all(iso(now - ATTENTION.restartWindowHours * HOUR_MS), iso(now), ATTENTION.restartRowCap) as { at: string }[];
+  if (rows.length >= ATTENTION.restartRowCap) {
+    return [{ level: 'warning', key: 'restarts', text: `The server restarted at least ${ATTENTION.restartRowCap} times in the last 24 hours; check the server logs`, link: { section: 'operations' } }];
+  }
   let events = 0;
   let groupStart = -Infinity;
   for (const { at } of rows) {

@@ -1,15 +1,14 @@
 import type Database from 'better-sqlite3';
 import type { AdminCtx } from '../../routes/admin';
+import { S } from '../../telemetry/codes';
 import type { AuditRow } from '../auth-service';
 import { lastJob } from '../job-runs';
 import { hourlyCoveredUntil } from '../request-hours';
 import { BUCKET_EDGES_MS, percentile } from '../request-stats';
-import { INTAKE_REJECTED_METRIC, INTAKE_SCRUBBED_METRIC } from '../rollup';
-import { addDays, dayClock, localDay, rangeBounds } from '../time';
+import { INTAKE_REJECTED_METRIC, INTAKE_SCRUBBED_METRIC, RAW_EVENT_LIMIT } from '../rollup';
+import { addDays, dayStartUtc, localDay, rangeBounds } from '../time';
 import type { OperationsResponse, OpsRange } from '../types';
 import { spikeOf } from './attention';
-import { S } from '../../telemetry/codes';
-import { RAW_EVENT_LIMIT } from '../rollup';
 import { realProbe, storageStats, type StorageProbe } from './storage';
 
 export type { OperationsResponse, OpsRange, StorageProbe };
@@ -167,39 +166,22 @@ function pageLoad(db: Database.Database, w: Window, limit: number): OperationsRe
   return { p50Ms: at(Math.floor((c + 1) / 2)), p75Ms: at(Math.floor((3 * c + 3) / 4)), samples: c, tooMany: false };
 }
 
-function errorSeries(db: Database.Database, ctx: AdminCtx, range: OpsRange, w: Window): OperationsResponse['errorsOverTime'] {
-  const rows = db
-    .prepare(
-      `SELECT substr(ts, 1, 13) AS h,
-              SUM(CASE WHEN code IN (${BROWSER_ERRORS.join(',')}) THEN 1 ELSE 0 END) AS browser,
-              SUM(CASE WHEN code IN (${SERVER_ERRORS.join(',')}) THEN 1 ELSE 0 END) AS server
-         FROM telemetry_events WHERE code IN (${[...BROWSER_ERRORS, ...SERVER_ERRORS].join(',')}) AND ts >= @from AND ts < @to GROUP BY h`,
-    )
-    .all({ from: w.from, to: w.to }) as { h: string; browser: number; server: number }[];
-  if (range === '24h') {
-    const start = Date.parse(w.from);
-    const points = Array.from({ length: 24 }, (_, i) => ({ at: new Date(start + i * HOUR_MS).toISOString(), browser: 0, server: 0 }));
-    const byHour = new Map(points.map(p => [p.at.slice(0, 13), p]));
-    for (const r of rows) {
-      const p = byHour.get(r.h);
-      if (p) {
-        p.browser += r.browser;
-        p.server += r.server;
-      }
-    }
-    return points;
-  }
-  const points = w.days.map(day => ({ at: day, browser: 0, server: 0 }));
-  const byDay = new Map(points.map(p => [p.at, p]));
-  const clock = dayClock(w.days, ctx.tz);
-  for (const r of rows) {
-    const p = byDay.get(clock.dayOf(`${r.h}:00:00.000Z`));
-    if (p) {
-      p.browser += r.browser;
-      p.server += r.server;
-    }
-  }
-  return points;
+/** One count per bucket and series: each a covering-index search on (code, ts) with no sorter (a test pins the plan). */
+export const ERROR_COUNT_SQL = (codes: number[]) =>
+  `SELECT COUNT(*) AS n FROM telemetry_events WHERE code IN (${codes.join(',')}) AND ts >= ? AND ts < ?`;
+
+function errorSeries(db: Database.Database, w: Window, range: OpsRange, tz: string): OperationsResponse['errorsOverTime'] {
+  const browser = db.prepare(ERROR_COUNT_SQL(BROWSER_ERRORS));
+  const server = db.prepare(ERROR_COUNT_SQL(SERVER_ERRORS));
+  const count = (st: Database.Statement, from: string, to: string) => (st.get(from, to) as { n: number }).n;
+  const buckets: { at: string; from: string; to: string }[] =
+    range === '24h'
+      ? Array.from({ length: 24 }, (_, i) => {
+          const start = Date.parse(w.from) + i * HOUR_MS;
+          return { at: new Date(start).toISOString(), from: new Date(start).toISOString(), to: new Date(start + HOUR_MS).toISOString() };
+        })
+      : w.days.map(day => ({ at: day, from: dayStartUtc(day, tz), to: dayStartUtc(addDays(day, 1), tz) }));
+  return buckets.map(b => ({ at: b.at, browser: count(browser, b.from, b.to), server: count(server, b.from, b.to) }));
 }
 
 function checkout(db: Database.Database, ctx: AdminCtx, w: Window): OperationsResponse['checkout'] {
@@ -278,7 +260,7 @@ export function operationsSummary(
     paypal: { env: ctx.paypalEnv, webhookConfigured: extra.webhookConfigured, lastWebhookAt: lastWebhook },
     pageLoad: pageLoad(db, w, limit),
     storage: { ...storageStats(extra.databasePath, extra.storage ?? realProbe), processRssBytes: process.memoryUsage.rss() },
-    errorsOverTime: errorSeries(db, ctx, range, w),
+    errorsOverTime: errorSeries(db, w, range, ctx.tz),
     checkout: checkout(db, ctx, w),
     topErrors: errors.rows,
     topErrorsTooMany: errors.tooMany,

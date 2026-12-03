@@ -225,8 +225,9 @@ export const OPS_RANGES: readonly OpsRange[] = ['24h', '7d', '30d'];
  * Operations page. Every text field that began outside the server (error messages, event types, user agents, route
  * patterns) is a plain string, length-capped, and must be shown as text only. No buyer name or email appears anywhere.
  * Windows: 24h = the 23 full UTC hours before now plus the current partial hour (24 hourly buckets, the last one partial);
- * 7d and 30d = that many local calendar days in the admin time zone, today included. Hourly buckets (and the stored
- * hourly request sums) line up with local hours only in time zones whose offset is a whole number of hours.
+ * 7d and 30d = that many local calendar days in the admin time zone, today included. The error series' day buckets use the
+ * exact local day bounds (right on DST days and in any zone); the 24h buckets are UTC hours. The stored hourly request sums
+ * behind the api figures of 7d and 30d line up with local days only in time zones whose offset is a whole number of hours.
  * Reading events is bounded: above `ctx.rawEventLimit` (default 250,000 events) the page-load and top-error figures are
  * withheld (see `pageLoad.tooMany`, `topErrorsTooMany`) instead of read; the response never fails on size.
  */
