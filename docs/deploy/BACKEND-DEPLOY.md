@@ -186,6 +186,44 @@ The dashboard's "Webhooks simulator" sends mock events that PayPal's verify API 
 for, so the server answers them with 400 `WEBHOOK_SIGNATURE`. That is correct; test with a real
 sandbox payment. PayPal re-sends an event it did not get a 2xx for, up to 25 times over 3 days.
 
+## Admin dashboard (once per environment, optional)
+
+The private dashboard at `/admin` stays off until its two secrets are in `.env`. Until then every
+`/api/admin/*` path answers 404 and `/api/health` shows `"admin":false`.
+
+1. **Deploy the API first.** The order request now carries `meta.templateKey`, which an API from
+   before this release rejects as an unknown field, so checkout would fail if the new site build
+   were served against it. Both workflows already do it in this order: they ship and reload the API,
+   check `/api/health`, and only then rsync `build/` to the docroot. Do not copy `build/` by hand ahead of an API reload.
+2. **Make the secrets**, as the deploy user in a terminal (not piped, not over a script):
+   ```bash
+   cd ~/apps/staging/server        # production: ~/apps/production/server
+   node scripts/admin-setup.js
+   ```
+   It asks for the password twice (at least 12 characters, nothing echoed) and prints
+   `ADMIN_PASSWORD_HASH=...`, `ADMIN_TOTP_SECRET=...` and an `otpauth://` address. It writes no file.
+3. **Edit `.env`** (`nano .env`) and paste the two lines. Add the secret to an authenticator app
+   (type it in, or turn the `otpauth://` address into a QR code on your own computer; do not paste it into an online QR site).
+   Optional lines: `ADMIN_TIMEZONE=America/Los_Angeles`, `ADMIN_SESSION_IDLE_MINUTES=30`, `ADMIN_SESSION_MAX_HOURS=12`.
+4. **Reload:** `pm2 reload ecosystem.config.cjs --only paystub-api-staging --update-env`
+   (production: `--only paystub-api`).
+5. **Check:** `curl -s https://staging.paystubissa.com/api/health` shows `"admin":true`, then sign in at
+   `https://staging.paystubissa.com/admin`. If it still says `false`, `pm2 logs <app>` names the problem
+   (both values are required; a malformed one stops the API at boot with the field named).
+6. **Optional, keep it out of search results:** the page already carries a noindex tag. To add the header,
+   put `<LocationMatch "^/admin">` with `Header always set X-Robots-Tag "noindex, nofollow"` in the Apache include and reload Apache (sudo, by hand).
+
+**Rotating** the password or the authenticator secret: run step 2 again, replace the old line(s) in
+`.env`, and run step 4. Sign-ins made before the reload keep working until they expire (idle 30 minutes, 12 hours at most) or the
+next sign-in, which ends them; to end a session at once, sign out from the dashboard.
+
+**Locked out.** Five failed sign-ins from one address within 15 minutes, or 30 from any address within
+an hour, lock sign-in for 15 minutes counted from the last failure. The lock clears by itself when that
+time passes. There is no unlock command and none is needed: wait 15 minutes, then sign in with the
+correct password and a fresh code (a code is accepted only once, so wait for the next one after a failed try). Attempts made while locked do not extend it.
+The failures are counted from the `admin_audit` table, so restarting the API does not clear a lock. If you
+have lost the authenticator or the password, run step 2 and 4 again.
+
 ## Troubleshooting
 
 - **`/api/health` is 503** — Node is not listening on the port. `pm2 status`,

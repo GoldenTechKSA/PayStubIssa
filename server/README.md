@@ -39,6 +39,10 @@ Other scripts: `npm test` (vitest, no network), `npm run typecheck`, `npm run bu
 | POST | `/api/payments/orders/:id/capture` | Capture at PayPal, verify status + amount, mark COMPLETED, return `{ token, expiresAt, quote }` |
 | POST | `/api/payments/unlock/verify` | Validate an unlock token and that its order completed |
 | POST | `/api/telemetry` | Store a batch of anonymous client events (`204`); see Telemetry below |
+| POST | `/api/admin/auth/login` | Admin sign-in `{ password, code }` (`204` and a session cookie); see Admin dashboard below |
+| POST | `/api/admin/auth/logout` | End the admin session (`204`) |
+| GET | `/api/admin/auth/session` | Is the admin session live (`401` when not) |
+| GET | `/api/admin/overview`, `/sales`, `/orders`, `/orders/:id`, `/orders.csv` | Read-only sales and orders views (session required) |
 
 Errors are JSON: `{ error: { code, message, details? } }`. Codes the client acts on:
 `VALIDATION`, `INVALID_QTY`, `INVALID_COUPON`, `ORDER_NOT_FOUND`, `INSTRUMENT_DECLINED`
@@ -151,6 +155,22 @@ deleted at boot and daily; the Privacy Policy states the same period, so change 
 
 A second table, `telemetry_events`, and the `telemetry_sessions` view hold the usage
 telemetry described next.
+
+## Admin dashboard
+
+A private, read-only dashboard at `/admin` on the site, backed by `/api/admin/*` (all `GET` apart
+from sign-in and sign-out, all `Cache-Control: no-store`). It is off, and every `/api/admin/*`
+path answers 404, until **both** `ADMIN_PASSWORD_HASH` and `ADMIN_TOTP_SECRET` are set; `/api/health`
+shows `"admin":true` once it is on. Optional: `ADMIN_SESSION_IDLE_MINUTES` (30),
+`ADMIN_SESSION_MAX_HOURS` (12), `ADMIN_TIMEZONE` (`America/Los_Angeles`).
+
+Make the two secrets with `node scripts/admin-setup.js` in a terminal: it asks for a password
+(at least 12 characters, not echoed, never in argv or the environment), then prints the two `.env`
+lines and an `otpauth://` address for an authenticator app. It writes no file and refuses piped
+input. Sign-in needs the password and the current 6-digit code; five failures from one IP in 15
+minutes (or 30 from anywhere in an hour) lock sign-in for 15 minutes. Sign-ins, failures, lockouts
+and order views are recorded in `admin_audit` for 90 days. Setup and rotation steps:
+[docs/deploy/BACKEND-DEPLOY.md](../docs/deploy/BACKEND-DEPLOY.md).
 
 ## Telemetry
 

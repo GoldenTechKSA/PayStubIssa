@@ -94,7 +94,7 @@ const PrivacyPolicy = () => (
         <tr>
           <td>Order records</td>
           <td>
-            The number of stubs ordered, the amount, any discount code you entered, the template you chose, the
+            The number of stubs ordered, the amount, any discount code you entered, the name of the template you chose, the
             time you ticked the checkout confirmation and the version of the Terms you agreed to, your IP
             address and browser type, a one-way fingerprint of your document (it lets us confirm that what you
             download is what you paid for, and it cannot be turned back into its contents), for a free correction,
@@ -194,11 +194,13 @@ const PrivacyPolicy = () => (
     <p>
       <strong>Analytics</strong><br />
       The Service records anonymous usage events so we can see where people get stuck: page views, which
-      wizard steps were completed, template selection, whether the checkout confirmation was ticked, whether a
+      wizard steps were completed, template selection (the name of the template you chose), whether the checkout confirmation was ticked, whether a
       discount code was accepted or rejected (never the code itself), whether a payment succeeded, failed or was
       cancelled (with its PayPal order id, the number of stubs and the amount), print and PDF actions,
       JavaScript errors, and page load time. Each event carries a random identifier stored in your browser so
-      that repeat visits can be grouped; it is not linked to your name or email. Events are kept on our server
+      that repeat visits can be grouped; it is not linked to your name or email unless you make a purchase. An
+      order is then associated with the activity of the visit it was made in, so that we can see what happened if
+      you ask us for help. Events are kept on our server
       for up to 90 days and then deleted.
     </p>
     <p>
