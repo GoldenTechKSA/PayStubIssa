@@ -40,6 +40,7 @@ export function createApp({ config, orders, telemetry, webhooks }: AppDeps): exp
       env: config.NODE_ENV,
       paypalEnv: config.PAYPAL_ENV,
       webhook: webhooks.configured,
+      admin: config.adminConfigured,
       uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
       time: new Date().toISOString(),
     });

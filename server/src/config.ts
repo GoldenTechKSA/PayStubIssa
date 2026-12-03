@@ -7,6 +7,15 @@ import type { Coupon, PriceTier } from './services/pricing';
 /** The server/ folder, independent of the process cwd (PM2, tsx, node dist/ all differ). */
 export const SERVER_ROOT = path.resolve(__dirname, '..');
 
+function isValidTimeZone(timeZone: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().min(1).default('127.0.0.1'),
@@ -50,6 +59,29 @@ const schema = z.object({
 
   DATABASE_PATH: z.string().min(1).default('./data/orders.sqlite'),
 
+  // The private admin dashboard. Both secrets must be set for it to switch on; unset (or empty)
+  // leaves every /api/admin route answering 404.
+  ADMIN_PASSWORD_HASH: z
+    .string()
+    .optional()
+    .transform(v => (v && v.length > 0 ? v : undefined))
+    .refine(v => v === undefined || v.startsWith('scrypt$'), 'ADMIN_PASSWORD_HASH must start with "scrypt$"'),
+  ADMIN_TOTP_SECRET: z
+    .string()
+    .optional()
+    .transform(v => (v && v.length > 0 ? v : undefined))
+    .refine(
+      v => v === undefined || /^[A-Z2-7]{32,}$/.test(v),
+      'ADMIN_TOTP_SECRET must be upper-case base32 (A-Z, 2-7), at least 32 characters',
+    ),
+  ADMIN_SESSION_IDLE_MINUTES: z.coerce.number().int().positive().default(30),
+  ADMIN_SESSION_MAX_HOURS: z.coerce.number().int().positive().default(12),
+  ADMIN_TIMEZONE: z
+    .string()
+    .min(1)
+    .default('America/Los_Angeles')
+    .refine(isValidTimeZone, 'ADMIN_TIMEZONE must be an IANA time zone such as America/Los_Angeles'),
+
   // z.coerce.boolean() would turn the string 'false' into true; parse the usual spellings
   // explicitly so a kill-switch typo cannot stop the API (and payments) from booting.
   TELEMETRY_ENABLED: z
@@ -68,6 +100,8 @@ const schema = z.object({
 
 export type Config = Omit<z.infer<typeof schema>, 'COUPONS' | 'PRICE_TIERS'> & {
   databasePath: string;
+  /** True only when both ADMIN_PASSWORD_HASH and ADMIN_TOTP_SECRET are set. */
+  adminConfigured: boolean;
   /** What `PRICE_TIERS` parsed to: ascending by `minQty`, first tier at 1, prices falling. */
   priceTiers: PriceTier[];
   /** Keyed by upper-cased code; what `COUPONS` parsed to. */
@@ -192,6 +226,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     console.warn('[config] PRICE_PER_STUB_CENTS is no longer used and is ignored — set PRICE_TIERS instead.');
   }
 
+  const adminConfigured = Boolean(cfg.ADMIN_PASSWORD_HASH && cfg.ADMIN_TOTP_SECRET);
+  if (!adminConfigured && (cfg.ADMIN_PASSWORD_HASH || cfg.ADMIN_TOTP_SECRET)) {
+    const missing = cfg.ADMIN_PASSWORD_HASH ? 'ADMIN_TOTP_SECRET' : 'ADMIN_PASSWORD_HASH';
+    console.warn(`[config] Admin dashboard is off: ${missing} is not set (both admin secrets are required).`);
+  }
+
   const { COUPONS: coupons, PRICE_TIERS: _tiers, ...rest } = cfg;
-  return { ...rest, coupons, priceTiers, databasePath };
+  return { ...rest, coupons, priceTiers, databasePath, adminConfigured };
 }

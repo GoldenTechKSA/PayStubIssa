@@ -15,7 +15,7 @@ describe('HTTP API', () => {
     const { app } = boot();
     const res = await request(app).get('/api/health');
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ ok: true, env: 'test', paypalEnv: 'sandbox' });
+    expect(res.body).toMatchObject({ ok: true, env: 'test', paypalEnv: 'sandbox', admin: false });
   });
 
   it('GET /api/payments/config exposes only public settings', async () => {
