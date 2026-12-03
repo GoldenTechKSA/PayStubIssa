@@ -58,7 +58,13 @@ export function adminRouter(deps: AdminDeps | null): express.Router {
     res.set('Cache-Control', 'no-store');
     next();
   });
-  if (!deps) return router;
+  if (!deps) {
+    // Answered here, not left to the app: its JSON parser would otherwise judge the body first.
+    router.use((_req, res) => {
+      res.status(404).json({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } });
+    });
+    return router;
+  }
 
   const { auth } = deps;
   const who = (req: Request) => ({ ip: req.ip, userAgent: req.get('user-agent') });
@@ -120,9 +126,13 @@ export function adminRouter(deps: AdminDeps | null): express.Router {
       res.status(err.status).json({ error: { code: err.code, message: err.message, details: err.details } });
       return;
     }
-    // Malformed JSON from the body parser carries a 400; anything else is ours to hide.
-    if ((err as any)?.status === 400) {
-      res.status(400).json({ error: { code: 'BAD_JSON', message: 'Request body is not valid JSON' } });
+    // body-parser errors carry their own 4xx status (bad JSON, too large).
+    const status = (err as any)?.status;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      const code = status === 400 ? 'BAD_JSON' : status === 413 ? 'BODY_TOO_LARGE' : 'BAD_REQUEST';
+      const message =
+        status === 400 ? 'Request body is not valid JSON' : status === 413 ? 'Request body is too large' : 'Bad request';
+      res.status(status).json({ error: { code, message } });
       return;
     }
     console.error('[admin] unhandled error', err);

@@ -35,6 +35,9 @@ export function createApp({ config, orders, telemetry, webhooks, admin = null }:
   // reads it as text; it also has to sit ahead of the payments router and its rate limit.
   app.use('/api/payments/webhook', webhookRouter(webhooks, telemetry));
 
+  // The admin router keeps its own parser, limiters and headers, so it sits ahead of the app-wide one too.
+  app.use('/api/admin', adminRouter(admin));
+
   app.use(express.json({ limit: '16kb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -48,8 +51,6 @@ export function createApp({ config, orders, telemetry, webhooks, admin = null }:
       time: new Date().toISOString(),
     });
   });
-
-  app.use('/api/admin', adminRouter(admin));
 
   app.use('/api/payments', paymentsRouter(config, orders, telemetry));
 

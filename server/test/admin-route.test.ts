@@ -137,6 +137,26 @@ describe('admin router', () => {
     quiet.mockRestore();
   });
 
+  it('judges malformed and oversized bodies itself, with no-store, before the service', async () => {
+    const b = boot({ admin: true });
+    const spy = vi.spyOn(b.adm.deps.auth, 'login');
+    const bad = await request(b.app).post('/api/admin/auth/login').set('Content-Type', 'application/json').send('{"password":');
+    expect(bad.status).toBe(400);
+    expect(bad.body.error.code).toBe('BAD_JSON');
+    expect(bad.headers['cache-control']).toBe('no-store');
+    const big = await request(b.app).post('/api/admin/auth/login').send({ password: 'x'.repeat(3000), code: '123456' });
+    expect(big.status).toBe(413);
+    expect(big.body.error.code).toBe('BODY_TOO_LARGE');
+    expect(big.headers['cache-control']).toBe('no-store');
+    expect(spy).not.toHaveBeenCalled();
+
+    const off = boot({ admin: false });
+    const res = await request(off.app).post('/api/admin/auth/login').set('Content-Type', 'application/json').send('{"password":');
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
+
   it('sends Cache-Control: no-store on every admin response', async () => {
     const b = boot({ admin: true });
     const cookie = cookieOf(await signIn(b));
@@ -149,6 +169,11 @@ describe('admin router', () => {
       await request(b.app).post('/api/admin/auth/logout').set('Cookie', cookie),
       await request(boot({ admin: false }).app).get('/api/admin/auth/session'),
     ];
+    responses.push(await signIn(b, { Origin: 'https://evil.example' }));
+    for (let i = 0; i < 60; i++) await request(b.app).get('/api/admin/auth/session');
+    const limited = await request(b.app).get('/api/admin/auth/session');
+    expect(limited.status).toBe(429);
+    responses.push(limited);
     for (const r of responses) expect(r.headers['cache-control']).toBe('no-store');
   });
 });
