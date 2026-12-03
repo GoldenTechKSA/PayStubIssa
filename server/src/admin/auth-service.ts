@@ -41,6 +41,7 @@ const GLOBAL_WINDOW_MS = 60 * MIN_MS;
 const LOCK_MS = 15 * MIN_MS;
 const AUDIT_RETENTION_DAYS = 90;
 const USER_AGENT_MAX = 256;
+const PASSWORD_MAX = 1024;
 const LAST_STEP_KEY = 'totp_last_step';
 
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
@@ -66,7 +67,9 @@ export class AdminAuthService {
     }
 
     // Evaluate both factors every time so timing does not reveal which one was wrong.
-    const passwordOk = verifyPassword(String(input.password ?? ''), this.deps.passwordHash);
+    // An over-long password is an ordinary failure, refused without hashing (scrypt time grows with length).
+    const password = String(input.password ?? '');
+    const passwordOk = password.length <= PASSWORD_MAX && verifyPassword(password, this.deps.passwordHash);
     const step = verifyTotp(this.deps.totpSecret, String(input.code ?? ''), nowMs, this.lastStep());
     if (!passwordOk || step === null) {
       this.audit('login_failed', who);
@@ -112,7 +115,9 @@ export class AdminAuthService {
   }
 
   logout(token: string | undefined, who: { ip?: string; userAgent?: string } = {}): void {
-    if (token) this.deps.db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(sha256(token));
+    if (!token) return;
+    const { changes } = this.deps.db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(sha256(token));
+    if (changes === 0) return;
     this.audit('logout', who);
     this.log(S.ADMIN_LOGOUT);
   }
@@ -155,20 +160,24 @@ export class AdminAuthService {
   /**
    * Derived from `login_failed` rows so a restart does not reset it. Refused attempts are
    * recorded as `locked_out`, which is not counted: a lockout cannot extend itself.
+   * A rule trips when its Nth most recent failure is within the window of the latest one;
+   * the lock then runs LOCK_MS from that latest failure.
    */
   private isLockedOut(ip: string | null, nowMs: number): boolean {
-    const lockedBy = (sinceMs: number, max: number, ipFilter: boolean): boolean => {
-      const since = new Date(nowMs - sinceMs).toISOString();
-      const row = (ipFilter
+    const tripped = (max: number, windowMs: number, ipFilter: boolean): boolean => {
+      const rows = (ipFilter
         ? this.deps.db
-            .prepare("SELECT COUNT(*) AS n, MAX(at) AS last FROM admin_audit WHERE event = 'login_failed' AND at >= ? AND ip IS ?")
-            .get(since, ip)
+            .prepare("SELECT at FROM admin_audit WHERE event = 'login_failed' AND ip IS ? ORDER BY at DESC, id DESC LIMIT ?")
+            .all(ip, max)
         : this.deps.db
-            .prepare("SELECT COUNT(*) AS n, MAX(at) AS last FROM admin_audit WHERE event = 'login_failed' AND at >= ?")
-            .get(since)) as { n: number; last: string | null };
-      return row.n >= max && row.last !== null && nowMs < Date.parse(row.last) + LOCK_MS;
+            .prepare("SELECT at FROM admin_audit WHERE event = 'login_failed' ORDER BY at DESC, id DESC LIMIT ?")
+            .all(max)) as Array<{ at: string }>;
+      if (rows.length < max) return false;
+      const last = Date.parse(rows[0].at);
+      const nth = Date.parse(rows[max - 1].at);
+      return last - nth <= windowMs && nowMs < last + LOCK_MS;
     };
-    return lockedBy(IP_WINDOW_MS, IP_MAX_FAILURES, true) || lockedBy(GLOBAL_WINDOW_MS, GLOBAL_MAX_FAILURES, false);
+    return tripped(IP_MAX_FAILURES, IP_WINDOW_MS, true) || tripped(GLOBAL_MAX_FAILURES, GLOBAL_WINDOW_MS, false);
   }
 }
 

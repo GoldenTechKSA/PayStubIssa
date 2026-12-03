@@ -38,7 +38,7 @@ export const S = {
   // A reversal, dispute, denied or mismatched payment: someone should look.
   PAYMENTS_WEBHOOK_ATTENTION: { code: 2108, name: 'payments.webhook.attention', level: 'warn' },
 
-  // 22xx — admin dashboard sign-in and audit (stdout only, never stored; no secrets in props)
+  // 22xx - admin dashboard sign-in and audit (stdout only, never stored; no secrets in props)
   ADMIN_LOGIN_OK: { code: 2201, name: 'admin.login.ok', level: 'info' },
   ADMIN_LOGIN_FAILED: { code: 2202, name: 'admin.login.failed', level: 'warn' },
   ADMIN_LOCKED_OUT: { code: 2203, name: 'admin.locked_out', level: 'warn' },

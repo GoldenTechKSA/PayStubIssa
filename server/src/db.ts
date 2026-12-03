@@ -116,11 +116,12 @@ const MIGRATIONS: string[] = [
    );
    CREATE INDEX paypal_webhook_events_time ON paypal_webhook_events (received_at);`,
 
-  // 5 — admin dashboard: one session at a time (token stored hashed), an audit trail, and
+  // 5 - admin dashboard: one session at a time (token stored hashed), an audit trail, and
   // small key/value state (the last TOTP step used).
   `CREATE TABLE admin_sessions (token_hash TEXT PRIMARY KEY, created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, ip TEXT, user_agent TEXT);
    CREATE TABLE admin_audit (id INTEGER PRIMARY KEY, at TEXT NOT NULL, event TEXT NOT NULL, ip TEXT, user_agent TEXT, order_id TEXT);
    CREATE INDEX admin_audit_time ON admin_audit (at);
+   CREATE INDEX admin_audit_event ON admin_audit (event, ip, at);
    CREATE TABLE admin_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
 ];
 

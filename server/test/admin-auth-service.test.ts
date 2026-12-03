@@ -15,6 +15,7 @@ vi.mock('../src/admin/password', async importOriginal => {
 
 const PASSWORD = 'correct horse battery staple';
 const MIN = 60_000;
+const T0 = Date.parse('2026-12-02T10:00:00Z');
 
 describe('AdminAuthService', () => {
   let db: Database.Database;
@@ -36,20 +37,23 @@ describe('AdminAuthService', () => {
   const code = () => totpAt(secret, nowMs);
   const tryLogin = (o: { password?: string; code?: string; ip?: string } = {}) =>
     svc.login({ password: o.password ?? PASSWORD, code: o.code ?? code(), ip: o.ip ?? '1.1.1.1', userAgent: 'UA' });
-  const fail = (fn: () => unknown): HttpError => {
+  const fail = (fn: () => unknown, status = 401): HttpError => {
+    let err: unknown;
     try {
       fn();
     } catch (e) {
-      return e as HttpError;
+      err = e;
     }
-    throw new Error('expected a throw');
+    if (!(err instanceof HttpError)) throw new Error('expected an HttpError');
+    expect(err.status).toBe(status);
+    return err;
   };
   const wrong = (ip: string) => fail(() => tryLogin({ password: 'nope', ip }));
 
   beforeEach(() => {
     db = openDatabase(':memory:');
     secret = generateTotpSecret();
-    nowMs = Date.parse('2026-12-02T10:00:00Z');
+    nowMs = T0;
     lines.length = 0;
     svc = make();
   });
@@ -74,7 +78,6 @@ describe('AdminAuthService', () => {
     const a = fail(() => tryLogin({ password: 'nope' }));
     const b = fail(() => tryLogin({ code: code() === '000000' ? '111111' : '000000' }));
     for (const e of [a, b]) {
-      expect(e.status).toBe(401);
       expect(e.code).toBe('ADMIN_SIGN_IN_FAILED');
     }
     expect(a.message).toBe(b.message);
@@ -84,13 +87,12 @@ describe('AdminAuthService', () => {
     fail(() => tryLogin({ password: 'nope' }));
     tryLogin();
     nowMs += 1000;
-    expect(fail(() => tryLogin()).status).toBe(401);
+    fail(() => tryLogin());
   });
 
   it('locks one IP after 5 failures, spares others, and frees it after 15 minutes', () => {
     for (let i = 0; i < 5; i++) wrong('A');
-    const locked = fail(() => tryLogin({ ip: 'A' }));
-    expect(locked.status).toBe(429);
+    const locked = fail(() => tryLogin({ ip: 'A' }), 429);
     expect(locked.code).toBe('ADMIN_LOCKED');
     expect(() => tryLogin({ ip: 'B' })).not.toThrow();
     nowMs += 15 * MIN;
@@ -100,16 +102,60 @@ describe('AdminAuthService', () => {
   it('decides lockout before computing any hash', () => {
     for (let i = 0; i < 5; i++) wrong('A');
     vi.mocked(verifyPassword).mockClear();
-    expect(fail(() => tryLogin({ ip: 'A' })).status).toBe(429);
+    fail(() => tryLogin({ ip: 'A' }), 429);
     expect(verifyPassword).not.toHaveBeenCalled();
     tryLogin({ ip: 'B' });
     expect(verifyPassword).toHaveBeenCalledTimes(1);
   });
 
+  it('decides the global lockout before computing any hash', () => {
+    for (let i = 0; i < 30; i++) wrong(`ip${i}`);
+    vi.mocked(verifyPassword).mockClear();
+    fail(() => tryLogin({ ip: 'fresh' }), 429);
+    expect(verifyPassword).not.toHaveBeenCalled();
+  });
+
+  it('times the per-IP lock from the last failure, not the first', () => {
+    for (const m of [0, 3, 6, 9, 14]) {
+      nowMs = T0 + m * MIN;
+      wrong('A');
+    }
+    nowMs = T0 + 29 * MIN - 1000;
+    fail(() => tryLogin({ ip: 'A' }), 429);
+    nowMs = T0 + 29 * MIN + 1000;
+    expect(() => tryLogin({ ip: 'A' })).not.toThrow();
+  });
+
+  it('times the global lock from the last failure, not the first', () => {
+    for (let i = 0; i < 30; i++) {
+      nowMs = T0 + Math.round((i * 59 * MIN) / 29);
+      wrong(`ip${i}`);
+    }
+    nowMs = T0 + 59 * MIN + 14 * MIN;
+    fail(() => tryLogin({ ip: 'fresh' }), 429);
+    nowMs = T0 + 59 * MIN + 15 * MIN + 1000;
+    expect(() => tryLogin({ ip: 'fresh' })).not.toThrow();
+  });
+
+  it('refuses an over-long password as an ordinary failure without hashing it', () => {
+    vi.mocked(verifyPassword).mockClear();
+    const e = fail(() => tryLogin({ password: 'x'.repeat(1025) }));
+    expect(e.code).toBe('ADMIN_SIGN_IN_FAILED');
+    expect(verifyPassword).not.toHaveBeenCalled();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM admin_audit WHERE event = 'login_failed'").get()).toEqual({ n: 1 });
+  });
+
+  it('audits a logout only when a session was actually ended', () => {
+    svc.logout('not-a-session', { ip: '1.1.1.1' });
+    svc.logout(undefined);
+    expect(svc.recentAudit(10)).toHaveLength(0);
+    expect(lines).not.toContain(S.ADMIN_LOGOUT.code);
+  });
+
   it('records refused attempts as locked_out so a lockout cannot extend itself', () => {
     for (let i = 0; i < 5; i++) wrong('A');
     nowMs += 10 * MIN;
-    expect(fail(() => tryLogin({ ip: 'A' })).status).toBe(429);
+    fail(() => tryLogin({ ip: 'A' }), 429);
     const n = (e: string) => (db.prepare('SELECT COUNT(*) AS n FROM admin_audit WHERE event = ?').get(e) as { n: number }).n;
     expect(n('login_failed')).toBe(5);
     expect(n('locked_out')).toBe(1);
@@ -122,7 +168,7 @@ describe('AdminAuthService', () => {
       wrong(`ip${i}`);
       nowMs += MIN;
     }
-    expect(fail(() => tryLogin({ ip: 'fresh' })).status).toBe(429);
+    fail(() => tryLogin({ ip: 'fresh' }), 429);
   });
 
   it('expires a session after the idle time', () => {
