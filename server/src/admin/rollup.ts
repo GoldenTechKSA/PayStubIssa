@@ -129,7 +129,7 @@ export class RollupService {
       }
       // The month figures cost a scan of the whole month: once per local day (and on a forced run) is plenty.
       if (opts.force || this.monthsDay !== today) {
-        this.rollupMonths(oldest, today);
+        this.rollupMonths(oldest, today, watermark);
         this.monthsDay = today;
       }
     }
@@ -257,9 +257,11 @@ export class RollupService {
       }
     }
 
-    // Orders: the same definition as the admin Orders and Overview pages. An order counts once, on the
-    // local day it was captured, and is attributed to the session of its earliest [2102] (a replayed
-    // capture logs another [2102], possibly on a later day or under another session).
+    // Orders: the same definition as the admin Orders and Overview pages. A paid order (configured environment,
+    // not a correction) always counts once, on the local day it was captured, so a day's revenue by source adds up
+    // to its paid revenue. It is attributed to the session of its earliest [2102] (a replayed capture logs another,
+    // possibly on a later day); with no [2102], a bot session, or no visit row it goes under source and device
+    // `unknown`. The funnel's `paid` stays session-based and leaves bot sessions out.
     const ordersBySource: Counter = new Map();
     const revenueBySource: Counter = new Map();
     const ordersByDevice: Counter = new Map();
@@ -274,19 +276,19 @@ export class RollupService {
     for (const order of captured) {
       if (!isPaid(order, paypalEnv)) continue;
       const hit = firstPaidEvent.get(order.id) as { session_id: string | null } | undefined;
-      if (!hit) continue;
-      const sid = hit.session_id;
+      const sid = hit?.session_id ?? null;
       let src = 'unknown';
       let dev = 'unknown';
       if (sid !== null) {
         const v = visitOf.get(sid) as { source: string; device: string; is_bot: number } | undefined;
         const bot = v ? v.is_bot === 1 : (uaOf.all(sid) as { user_agent: string }[]).some(r => isBotUa(r.user_agent));
-        if (bot) continue;
-        if (v) {
-          src = sourceDim(v.source);
-          dev = pick(v.device, DEVICES);
+        if (!bot) {
+          if (v) {
+            src = sourceDim(v.source);
+            dev = pick(v.device, DEVICES);
+          }
+          if (sessions.has(sid)) stages.get('paid')!.add(sid);
         }
-        if (sessions.has(sid)) stages.get('paid')!.add(sid);
       }
       bump(ordersBySource, src);
       bump(revenueBySource, src, capturedOf(order));
@@ -350,7 +352,7 @@ export class RollupService {
   }
 
   /** Distinct non-bot visitors per calendar month, while raw data still covers the month so far. */
-  private rollupMonths(oldest: string, today: string): void {
+  private rollupMonths(oldest: string, today: string, watermark: string | null): void {
     const { db, tz, retentionDays } = this.deps;
     const cutoff = new Date(this.now().getTime() - retentionDays * DAY_MS).toISOString();
     const thisMonth = monthOf(today);
@@ -359,6 +361,8 @@ export class RollupService {
       const first = `${month}-01`;
       const from = dayStartUtc(first, tz);
       if (from < cutoff || oldest >= dayStartUtc(addDays(first, 1), tz)) continue;
+      // A prune has deleted events from this month or before: an existing figure is frozen, and none is written.
+      if (watermark !== null && from <= watermark) continue;
       const to = dayStartUtc(`${nextMonth(month)}-01`, tz);
       const { bots } = this.botSessions(from, to);
       const rows = db

@@ -202,32 +202,34 @@ export class TelemetryService {
       // One line, no event data; the prune still runs.
       console.error('[telemetry] roll-up before prune failed:', err instanceof Error ? err.message : 'unknown error');
     }
+    const nowIso = this.now().toISOString();
     const cutoff = new Date(this.now().getTime() - this.deps.retentionDays * DAY_MS).toISOString();
     const maxRows = this.deps.maxRows ?? DEFAULT_MAX_ROWS;
     const countSql = `FROM telemetry_events WHERE id <= (SELECT id FROM telemetry_events ORDER BY id DESC LIMIT 1 OFFSET ?)`;
-    // The newest event time either delete is about to remove: the roll-up treats days up to it as partly gone.
-    let through: string | null = null;
+    const db = this.deps.db;
+    let byAge = 0;
+    let byCount = 0;
     try {
-      const a = (this.deps.db.prepare('SELECT MAX(ts) AS t FROM telemetry_events WHERE received_at < ?').get(cutoff) as { t: string | null }).t;
-      const b = (this.deps.db.prepare(`SELECT MAX(ts) AS t ${countSql}`).get(maxRows) as { t: string | null }).t;
-      through = [a, b].filter((t): t is string => t !== null).sort().pop() ?? null;
-    } catch {
-      through = null;
-    }
-    const byAge = this.deps.db.prepare('DELETE FROM telemetry_events WHERE received_at < ?').run(cutoff).changes;
-    this.deps.db.prepare('DELETE FROM telemetry_visits WHERE started_at < ?').run(cutoff);
-    const byCount = this.deps.db.prepare(`DELETE ${countSql}`).run(maxRows).changes;
-    if (through !== null) {
-      try {
-        this.deps.db
-          .prepare(
+      db.transaction(() => {
+        // The newest event time either delete removes: the roll-up treats days up to it as partly gone. A row whose
+        // client clock ran ahead (ts after now) is left out, so the mark can never reach days that have not happened.
+        const a = (db.prepare('SELECT MAX(ts) AS t FROM telemetry_events WHERE received_at < ? AND ts <= ?').get(cutoff, nowIso) as { t: string | null }).t;
+        const b = (db.prepare(`SELECT MAX(ts) AS t ${countSql} AND ts <= ?`).get(maxRows, nowIso) as { t: string | null }).t;
+        const newest = [a, b].filter((t): t is string => t !== null).sort().pop() ?? null;
+        byAge = db.prepare('DELETE FROM telemetry_events WHERE received_at < ?').run(cutoff).changes;
+        db.prepare('DELETE FROM telemetry_visits WHERE started_at < ?').run(cutoff);
+        byCount = db.prepare(`DELETE ${countSql}`).run(maxRows).changes;
+        if (newest !== null) {
+          db.prepare(
             `INSERT INTO admin_state (key, value) VALUES (?, ?)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE excluded.value > admin_state.value`,
-          )
-          .run(PRUNED_THROUGH_KEY, through);
-      } catch {
-        console.error('[telemetry] could not record the prune watermark');
-      }
+          ).run(PRUNED_THROUGH_KEY, newest);
+        }
+      })();
+    } catch (err) {
+      // Never into the intake path; no event data in the line.
+      console.error('[telemetry] prune failed:', err instanceof Error ? err.message : 'unknown error');
+      return 0;
     }
     return byAge + byCount;
   }

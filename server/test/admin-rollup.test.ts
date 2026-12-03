@@ -375,4 +375,90 @@ describe('prune hook', () => {
     ev(db, 1002, 'a', 'v1', { path: '/' });
     expect(rollup.run()).toContain(DAY);
   });
+
+  it('ignores a future-dated row the ceiling deletes, so today is still written', () => {
+    const { db, rollup } = setup();
+    seedEvent(db, { code: 1002, sessionId: 'f', visitorId: 'vf', ts: '2026-12-09T10:00:00.000Z', props: { path: '/' } });
+    seedEvent(db, { code: 1002, sessionId: 'a', visitorId: 'va', ts: '2026-12-03T18:00:00.000Z', props: { path: '/' } });
+    new TelemetryService({ db, enabled: true, retentionDays: 90, maxRows: 1, now: () => NOW, out: () => {} }).prune();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM telemetry_events').get()).toEqual({ n: 1 });
+    expect(db.prepare('SELECT value FROM admin_state WHERE key = ?').get(PRUNED_THROUGH_KEY)).toBeUndefined();
+    expect(rollup.run({ force: true })).toContain('2026-12-03');
+    expect(stats(db, '2026-12-03').get('sessions|')).toBe(1);
+  });
+
+  it('keeps a failed watermark write from losing the delete or throwing', () => {
+    const { db } = setup();
+    seedEvent(db, { code: 1002, sessionId: 'a', visitorId: 'va', ts: '2026-12-02T10:00:00.000Z', props: { path: '/' } });
+    seedEvent(db, { code: 1002, sessionId: 'b', visitorId: 'vb', ts: '2026-12-02T11:00:00.000Z', props: { path: '/' } });
+    db.exec('DROP TABLE admin_state');
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const svc = new TelemetryService({ db, enabled: true, retentionDays: 90, maxRows: 1, now: () => NOW, out: () => {} });
+    expect(() => svc.prune()).not.toThrow();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM telemetry_events').get()).toEqual({ n: 2 });
+    err.mockRestore();
+  });
+});
+
+describe('visitors_month and the watermark', () => {
+  const month = (db: Database.Database, m: string) => (db.prepare("SELECT value FROM daily_stats WHERE metric = 'visitors_month' AND day = ?").get(m) as any)?.value;
+
+  it('does not rewrite or write a month a prune has cut into', () => {
+    const { db, rollup } = setup();
+    for (const [i, sid] of ['a', 'b', 'c'].entries()) seedEvent(db, { code: 1002, sessionId: sid, visitorId: `v${i}`, ts: `2026-12-02T1${i}:00:00.000Z`, props: { path: '/' } });
+    // the earliest event is inserted last, so the row ceiling keeps it and deletes later ones
+    seedEvent(db, { code: 1002, sessionId: 'z', visitorId: 'vz', ts: '2026-12-01T12:00:00.000Z', props: { path: '/' } });
+    rollup.run();
+    expect(month(db, '2026-12')).toBe(4);
+    new TelemetryService({ db, enabled: true, retentionDays: 90, maxRows: 2, now: () => NOW, out: () => {} }).prune();
+    // the watermark is inside December, so December starts before it
+    rollup.run({ force: true });
+    expect(month(db, '2026-12')).toBe(4);
+    db.prepare("DELETE FROM daily_stats WHERE metric = 'visitors_month'").run();
+    rollup.run({ force: true });
+    expect(month(db, '2026-12')).toBeUndefined();
+  });
+});
+
+describe('every paid order counts on its day', () => {
+  it('puts an order with no 2102 under unknown/unknown', () => {
+    const { db, rollup } = setup();
+    seedOrder(db, { id: 'NOEVT', captured_at: AT });
+    ev(db, 1002, 'a', 'va', { path: '/' });
+    rollup.rollupDay(DAY);
+    expect(stats(db).get('orders_by_source|unknown')).toBe(1);
+    expect(stats(db).get('orders_by_device|unknown')).toBe(1);
+    expect(stats(db).get('revenue_cents_by_source|unknown')).toBe(899);
+  });
+
+  it('puts an order from a robot session under unknown/unknown and out of the funnel', () => {
+    const { db, rollup } = setup();
+    seedOrder(db, { id: 'BOTORD', captured_at: AT });
+    seedVisit(db, { sessionId: 'bot', isBot: true, device: 'phone', source: 'google' });
+    ev(db, 1002, 'bot', 'vb', { path: '/' });
+    seedEvent(db, { code: 2102, sessionId: 'bot', ts: AT, source: 'server', props: { orderId: 'BOTORD' } });
+    ev(db, 1002, 'human', 'vh', { path: '/' });
+    rollup.rollupDay(DAY);
+    const s = stats(db);
+    expect(s.get('orders_by_device|unknown')).toBe(1);
+    expect(s.get('orders_by_device|phone')).toBeUndefined();
+    expect(s.get('funnel_stage|paid')).toBe(0);
+  });
+
+  it('adds up to the day\'s paid revenue, and leaves out other environments and corrections', () => {
+    const { db, rollup } = setup();
+    const a = seedOrder(db, { id: 'A1', captured_at: AT });
+    const b = seedOrder(db, { id: 'A2', qty: 3, unitCents: 700, captured_at: '2026-12-02T20:00:00.000Z' });
+    seedOrder(db, { id: 'LIVE', paypal_env: 'live', captured_at: AT });
+    seedCorrection(db, { id: 'FIX2', captured_at: AT });
+    seedOrder(db, { id: 'YESTERDAY', captured_at: '2026-12-01T18:00:00.000Z' });
+    seedVisit(db, { sessionId: 'a', device: 'phone', source: 'google' });
+    ev(db, 1002, 'a', 'va', { path: '/' });
+    seedEvent(db, { code: 2102, sessionId: 'a', ts: AT, source: 'server', props: { orderId: a.id } });
+    rollup.rollupDay(DAY);
+    const rows = db.prepare("SELECT value FROM daily_stats WHERE day = ? AND metric = 'revenue_cents_by_source'").all(DAY) as { value: number }[];
+    expect(rows.reduce((n, r) => n + r.value, 0)).toBe((a.captured_cents ?? 0) + (b.captured_cents ?? 0));
+    expect(stats(db).get('orders_by_device|phone')).toBe(1);
+    expect(stats(db).get('orders_by_device|unknown')).toBe(1);
+  });
 });
