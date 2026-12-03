@@ -97,7 +97,7 @@ export interface OperationsResponse {
 }
 export function operationsSummary(db, ctx, range: OpsRange, extra: { webhookConfigured: boolean; audit: AuditRow[]; databasePath: string }): OperationsResponse;
 ```
-Route: `GET /api/admin/operations?range=`. Attention additions: Serious when the API 5xx rate over the last hour is above 5% with at least 20 requests; Warning when `diskUsedShare > 0.8`; Warning when more than one process start in the last 24 h that is not within 5 minutes of another (a crash loop rather than a deploy).
+Route: `GET /api/admin/operations?range=`. Attention additions: Serious when the API 5xx rate over the last hour is above 5% with at least 20 requests; Warning when `diskUsedShare > 0.8`; Warning when more than one process start in the last 24 h that is not within 5 minutes of another (a crash loop rather than a deploy) (as built: a Warning at 4 or more restart events in 24 hours, where starts within 5 minutes of an event's first start count as one event).
 
 - [ ] **Step 1: Failing tests** — a hand-counted fixture per field; plus:
   - `:memory:` path and a stubbed failing `statfs` → `databaseBytes: null`, `diskUsedShare: null` (Review Focus 3).
@@ -127,7 +127,7 @@ Route: `GET /api/admin/operations?range=`. Attention additions: Serious when the
 
 ### Task 4: Policy line, docs, verification
 
-- [ ] **Step 1: Policy.** In the server-logs paragraph of `privacy-policy.tsx`, after "browser type", add a sentence: "We also measure how long the server takes to answer, as totals per minute that contain no address and no identifier." Bump both policy constants; run `legal-copy` and `review-attestation` tests.
+- [ ] **Step 1: Policy.** In the server-logs paragraph of `privacy-policy.tsx`, after "browser type", add a sentence: "We also measure how long the server takes to answer, as totals per minute that contain no address and no identifier." (as built, the published sentence is: "We also measure how long the server takes to answer requests, as totals per minute and per hour that contain no IP address and no identifier.") Bump both policy constants; run `legal-copy` and `review-attestation` tests.
 - [ ] **Step 2: Docs.** `CLAUDE.md`: request-timing rules (pattern only, `unmatched`, 30 days), `job_runs`, `process_starts`. `server/README.md`: the tables and the endpoint. `BACKEND-DEPLOY.md`: note that a deploy shows as one restart.
 - [ ] **Step 3:** Full suites: `npm run api:test`, `cd server && npm run typecheck`, `npm test -- --watchAll=false`, `npm run build`.
 - [ ] **Step 4: Local run.** Use the site for a few minutes, wait one minute, open Operations: request counts and speeds appear; stop and start the API and see one restart; `node scripts/query.js --sql "SELECT DISTINCT route FROM api_request_stats"` lists patterns only.

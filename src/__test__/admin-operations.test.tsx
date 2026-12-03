@@ -136,6 +136,17 @@ describe('Operations page', () => {
     expect(screen.queryByText(/restarts? in this period/)).toBeNull();
   });
 
+  it('shows the server error rate only from 20 requests, and always the counts', async () => {
+    await open({ ...FIXTURE, api: { ...FIXTURE.api, requests: 3, errors5xx: 1, errorRate: 1 / 3 } });
+    expect(within(tile('Server errors')).getByText('—')).toBeTruthy();
+    expect(within(tile('Server errors')).getByText('1 of 3 requests')).toBeTruthy();
+  });
+
+  it('shows the server error rate at 20 requests', async () => {
+    await open({ ...FIXTURE, api: { ...FIXTURE.api, requests: 20, errors5xx: 1, errorRate: 0.05 } });
+    expect(within(tile('Server errors')).getByText('5.0%')).toBeTruthy();
+  });
+
   it('says so when the API start time is unknown', async () => {
     await open({ ...FIXTURE, api: { ...FIXTURE.api, startedAt: null } });
     expect(within(tile('API')).getByText('Running since —')).toBeTruthy();

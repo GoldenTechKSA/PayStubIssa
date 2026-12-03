@@ -6,7 +6,7 @@ import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import { adminApi, AdminApiError } from './admin-api';
 import { useAdminAuth } from './admin-auth';
 import type { AuditEvent, AuditRow, OperationsResponse, OpsRange } from './api-types';
-import { formatBytes, formatCents, formatDay, formatMs, formatWhen, hourLabels, shortId } from './format';
+import { formatBytes, formatCents, formatDay, formatMs, formatRate, formatWhen, hourLabels, shortId } from './format';
 import { StatTile } from './stat-tile';
 import { TrendChart } from './trend-chart';
 
@@ -127,7 +127,7 @@ function OperationsBody({ data, tz }: { data: OperationsResponse; tz: string }) 
   const hourly = data.range === '24h';
   const restartsText = api.restarts > 0 ? `${count(api.restarts)} ${api.restarts === 1 ? 'restart' : 'restarts'} in this period` : undefined;
   const diskText = storage.diskUsedShare === null ? EM_DASH : `${Math.round(storage.diskUsedShare * 100)}%`;
-  const errorRateText = api.errorRate === null ? EM_DASH : `${(api.errorRate * 100).toFixed(1)}%`;
+  const errorRateText = formatRate(api.errors5xx, api.requests);
   // Hourly buckets are UTC hours, labelled in the admin time zone: exact for whole-hour zones.
   const hourText = hourly ? new Map(hourLabels(data.errorsOverTime.map(p => p.at), tz).map((l, i) => [data.errorsOverTime[i].at, l])) : null;
   const series = [

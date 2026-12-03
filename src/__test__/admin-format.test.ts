@@ -34,8 +34,8 @@ describe('admin formatting', () => {
     it('changes the weekday across local midnight', () => {
       const before = formatHour('2026-12-03T07:59:00.000Z', LA);
       const after = formatHour('2026-12-03T08:00:00.000Z', LA);
-      expect(before).toMatch(/^Wed.*11 PM$/);
-      expect(after).toMatch(/^Thu.*12 AM$/);
+      expect(before).toMatch(/^Wed.*11\sPM$/);
+      expect(after).toMatch(/^Thu.*12\sAM$/);
     });
 
     it('leaves every label plain on an ordinary day and on the spring-forward day', () => {
@@ -52,8 +52,8 @@ describe('admin formatting', () => {
       const labels = hourLabels(isos, LA);
       expect(new Set(labels).size).toBe(24);
       const i = isos.indexOf('2026-11-01T08:00:00.000Z');
-      expect(labels[i]).toMatch(/Sun.*1 AM PDT$/);
-      expect(labels[i + 1]).toMatch(/Sun.*1 AM PST$/);
+      expect(labels[i]).toMatch(/Sun.*1\sAM\sPDT$/);
+      expect(labels[i + 1]).toMatch(/Sun.*1\sAM\sPST$/);
       expect(labels.filter(l => /P[DS]T/.test(l))).toHaveLength(2);
     });
   });
