@@ -119,9 +119,9 @@ export function adminRouter(deps: AdminDeps | null): express.Router {
   });
 
   router.get('/sales', (req, res) => {
-    const range = (req.query.range ?? '30d') as RangeKey;
-    if (typeof range !== 'string' || !RANGE_KEYS.includes(range)) throw new HttpError(400, 'BAD_RANGE', 'Unknown range.');
-    res.json(salesSummary(deps.readDb, deps.ctx, range));
+    const raw = req.query.range ?? '30d';
+    if (typeof raw !== 'string' || !RANGE_KEYS.includes(raw as RangeKey)) throw new HttpError(400, 'BAD_RANGE', 'Unknown range.');
+    res.json(salesSummary(deps.readDb, deps.ctx, raw as RangeKey));
   });
 
   deps.extraRoutes?.(router);

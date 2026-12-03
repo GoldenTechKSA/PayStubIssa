@@ -70,6 +70,47 @@ describe('salesSummary', () => {
     expect(salesSummary(old, ctx, '30d').refundedCents).toBe(0);
   });
 
+  it('never takes back more than the sale: partial refund then reversal in later ranges', () => {
+    const db = fresh();
+    seedOrder(db, { qty: 2, unitCents: 799, captured_at: '2026-09-20T18:00:00.000Z', refunded_cents: 899, refunded_at: '2026-10-10T18:00:00.000Z', reversed_at: '2026-12-01T18:00:00.000Z' });
+    expect(salesSummary(db, ctx, '30d').refundedCents).toBe(699); // the reversal's part: captured minus the earlier refund
+    expect(salesSummary(db, ctx, 'all').refundedCents).toBe(1598); // each part counted once
+    expect(salesSummary(db, ctx, 'all').refundedOrders).toBe(1);
+  });
+
+  it('counts refund and reversal inside one range as the captured amount, one order', () => {
+    const db = fresh();
+    seedOrder(db, { qty: 2, unitCents: 799, refunded_cents: 899, refunded_at: '2026-12-01T10:00:00.000Z', reversed_at: '2026-12-01T18:00:00.000Z' });
+    const s = salesSummary(db, ctx, '30d');
+    expect(s.refundedCents).toBe(1598);
+    expect(s.refundedOrders).toBe(1);
+  });
+
+  it('counts a reversal with no refund, or a refund dated after it, as the full captured amount', () => {
+    const db = fresh();
+    seedOrder(db, { qty: 2, unitCents: 799, reversed_at: '2026-12-01T18:00:00.000Z' });
+    expect(salesSummary(db, ctx, '30d').refundedCents).toBe(1598);
+    const later = fresh();
+    seedOrder(later, { qty: 2, unitCents: 799, refunded_cents: 899, refunded_at: '2026-12-02T10:00:00.000Z', reversed_at: '2026-12-01T18:00:00.000Z' });
+    expect(salesSummary(later, ctx, '30d').refundedCents).toBe(1598);
+  });
+
+  it('counts a refund with no amount as an order with 0 cents', () => {
+    const db = fresh();
+    seedOrder(db, { refunded_at: '2026-12-01T18:00:00.000Z', refunded_cents: null });
+    const s = salesSummary(db, ctx, '30d');
+    expect(s.refundedCents).toBe(0);
+    expect(s.refundedOrders).toBe(1);
+  });
+
+  it('falls back to the order total when captured_cents is null', () => {
+    const db = fresh();
+    seedOrder(db, { captured_cents: null });
+    const s = salesSummary(db, ctx, '30d');
+    expect(s.grossCents.value).toBe(899);
+    expect(s.tiers[0].cents).toBe(899);
+  });
+
   it('gives a refund rate from 20 paid orders up', () => {
     const db = fresh();
     for (let i = 0; i < 20; i++) seedOrder(db, i === 0 ? { refunded_cents: 899, refunded_at: '2026-12-01T18:00:00.000Z' } : {});
@@ -257,5 +298,6 @@ describe('GET /api/admin/sales', () => {
     const bad = await request(b.app).get('/api/admin/sales?range=bogus').set('Cookie', cookie);
     expect(bad.status).toBe(400);
     expect(bad.body.error.code).toBe('BAD_RANGE');
+    expect((await request(b.app).get('/api/admin/sales?range=7d&range=30d').set('Cookie', cookie)).status).toBe(400);
   });
 });

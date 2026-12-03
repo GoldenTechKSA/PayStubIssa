@@ -17,6 +17,9 @@ interface Paid {
   day: string; // local capture day
 }
 
+/** What a paid order brought in: the captured amount, or the order total when capture was not recorded. */
+const capturedOf = (r: OrderRow): number => r.captured_cents ?? r.total_cents;
+
 const dayMs = (day: string) => Date.parse(`${day}T00:00:00Z`);
 const dayString = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
@@ -37,7 +40,7 @@ function loadOrders(db: Database.Database, since: string | null): OrderRow[] {
 function paidIn(orders: OrderRow[], ctx: AdminCtx, from: string | null, to: string): Paid[] {
   return orders
     .filter(r => isPaid(r, ctx.paypalEnv) && within(r.captured_at, from, to))
-    .map(row => ({ row, facts: factsOf(row), cents: row.captured_cents ?? 0, day: localDay(row.captured_at!, ctx.tz) }));
+    .map(row => ({ row, facts: factsOf(row), cents: capturedOf(row), day: localDay(row.captured_at!, ctx.tz) }));
 }
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
@@ -158,7 +161,7 @@ function disputeSection(orders: OrderRow[], ctx: AdminCtx, bounds: RangeBounds, 
     r => isPaid(r, ctx.paypalEnv) && (within(r.disputed_at, win.from, win.to) || within(r.reversed_at, win.from, win.to)),
   );
   const soldCents = sum(sold.map(p => p.cents));
-  const disputedCents = sum(flagged.map(r => r.captured_cents ?? 0));
+  const disputedCents = sum(flagged.map(capturedOf));
   const paidOrders = orders.filter(r => isPaid(r, ctx.paypalEnv));
   const count = (col: 'disputed_at' | 'reversed_at' | 'refunded_at') =>
     paidOrders.filter(r => within(r[col], bounds.from, bounds.to)).length;
@@ -186,18 +189,24 @@ export function salesSummary(db: Database.Database, ctx: AdminCtx, range: RangeK
   const paid = paidIn(orders, ctx, bounds.from, bounds.to);
   const prev = bounds.prevFrom === null || bounds.prevTo === null ? null : paidIn(orders, ctx, bounds.prevFrom, bounds.prevTo);
 
-  // Money taken back, dated by the refund or reversal itself, not by the sale.
-  const taken = orders
-    .filter(r => isPaid(r, ctx.paypalEnv))
-    .map(r => {
-      if (within(r.reversed_at, bounds.from, bounds.to)) return r.captured_cents ?? 0;
-      if (within(r.refunded_at, bounds.from, bounds.to)) return r.refunded_cents ?? 0;
-      return null;
-    })
-    .filter((c): c is number => c !== null);
+  // Money taken back, dated by the refund or reversal itself. One order never gives back more
+  // than it took: a reversal counts what an earlier refund left, a later refund counts nothing.
+  let refundedCents = 0;
+  let refundedOrders = 0;
+  for (const r of orders) {
+    if (!isPaid(r, ctx.paypalEnv)) continue;
+    const captured = capturedOf(r);
+    const reversedFirst = r.reversed_at !== null && (r.refunded_at === null || r.refunded_at > r.reversed_at);
+    const refund = r.refunded_at !== null && !reversedFirst ? Math.min(r.refunded_cents ?? 0, captured) : 0;
+    const reversal = r.reversed_at !== null ? captured - refund : 0;
+    const refundIn = r.refunded_at !== null && within(r.refunded_at, bounds.from, bounds.to);
+    const reversalIn = within(r.reversed_at, bounds.from, bounds.to);
+    if (refundIn) refundedCents += refund;
+    if (reversalIn) refundedCents += reversal;
+    if (refundIn || reversalIn) refundedOrders += 1;
+  }
 
   const gross = sum(paid.map(p => p.cents));
-  const refundedCents = sum(taken);
   const withQty = paid.filter(p => p.facts.qty !== null);
   const stubs = sum(withQty.map(p => p.facts.qty as number));
   const fees = paid.map(p => p.facts.feeCents);
@@ -207,7 +216,7 @@ export function salesSummary(db: Database.Database, ctx: AdminCtx, range: RangeK
     range,
     grossCents: { value: gross, previous: prev ? sum(prev.map(p => p.cents)) : null },
     refundedCents,
-    refundedOrders: taken.length,
+    refundedOrders,
     netCents: gross - refundedCents,
     feesCents: paid.length > 0 && fees.every(f => f !== null) ? sum(fees as number[]) : null,
     paidOrders: { value: paid.length, previous: prev ? prev.length : null },
@@ -222,6 +231,6 @@ export function salesSummary(db: Database.Database, ctx: AdminCtx, range: RangeK
     correctionCodes: correctionCodes(db, bounds, now.toISOString()),
     weekdays: weekdays(paid),
     templates: templates(db, paid, bounds, range),
-    dispute: disputeSection(orders, ctx, bounds, paid.length >= MIN_ORDERS_FOR_RATE ? taken.length / paid.length : null),
+    dispute: disputeSection(orders, ctx, bounds, paid.length >= MIN_ORDERS_FOR_RATE ? refundedOrders / paid.length : null),
   };
 }
