@@ -156,13 +156,16 @@ export function listOrders(
 }
 
 function timelineFor(db: Database.Database, id: string): TimelineItem[] | null {
-  const session = db
-    .prepare(
-      `SELECT session_id AS sid FROM telemetry_events
-        WHERE code IN (2102, 1302) AND session_id IS NOT NULL AND json_extract(props_json, '$.orderId') = ?
-        ORDER BY ts DESC LIMIT 1`,
-    )
-    .get(id) as { sid: string } | undefined;
+  // The payment session wins; the PayPal-opened session is the fallback for an order never captured.
+  const sessionOf = (code: number) =>
+    db
+      .prepare(
+        `SELECT session_id AS sid FROM telemetry_events
+          WHERE code = ? AND session_id IS NOT NULL AND json_extract(props_json, '$.orderId') = ?
+          ORDER BY ts DESC, id DESC LIMIT 1`,
+      )
+      .get(code, id) as { sid: string } | undefined;
+  const session = sessionOf(2102) ?? sessionOf(1302);
   if (!session) return null;
   const events = db
     .prepare('SELECT ts, code, name, props_json FROM telemetry_events WHERE session_id = ? ORDER BY ts, id LIMIT ?')
@@ -216,7 +219,7 @@ export function orderDetail(db: Database.Database, ctx: AdminCtx, id: string): O
 function field(v: string | number | null): string {
   if (v === null) return '';
   let s = String(v);
-  if (/^[=+\-@]/.test(s)) s = `'${s}`;
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

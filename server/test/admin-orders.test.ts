@@ -1,8 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { openDatabase } from '../src/db';
-import { listOrders, orderDetail, ordersCsv } from '../src/admin/metrics/orders';
+import { BadCursorError, listOrders, orderDetail, ordersCsv } from '../src/admin/metrics/orders';
 import type { AdminCtx } from '../src/routes/admin';
 import { makeAdmin, makeService, makeTelemetry, makeWebhooks, rules, testConfig } from './helpers';
 import { seedCorrection, seedCorrectionCode, seedEvent, seedOrder, seedWebhookEvent } from './admin-fixtures';
@@ -18,13 +18,16 @@ describe('listOrders', () => {
     expect(listOrders(fresh(), ctx, { filter: 'all' })).toEqual({ items: [], nextCursor: null });
   });
 
-  it('pages newest first, 50 at a time, without repeats even on equal timestamps', () => {
+  it('pages newest first, 50 at a time, with tie groups straddling the page boundaries', () => {
     const db = fresh();
-    const all: string[] = [];
+    const rows = [];
     for (let i = 0; i < 120; i++) {
-      const at = `2026-12-01T${String(Math.floor(i / 2)).padStart(2, '0')}:00:00.000Z`; // pairs share a time
-      all.push(seedOrder(db, { created_at: at, captured_at: at }).id);
+      const at = `2026-12-01T${String(Math.floor(i / 3)).padStart(2, '0')}:00:00.000Z`; // three share a time: 50 and 100 split a group
+      rows.push(seedOrder(db, { created_at: at, captured_at: at }));
     }
+    const expected = rows
+      .sort((x, y) => (x.created_at === y.created_at ? (x.id < y.id ? 1 : -1) : x.created_at < y.created_at ? 1 : -1))
+      .map(r => r.id);
     const seen: string[] = [];
     let cursor: string | undefined;
     let pages = 0;
@@ -36,13 +39,11 @@ describe('listOrders', () => {
       pages++;
     } while (cursor);
     expect(pages).toBe(3);
-    expect(new Set(seen).size).toBe(120);
-    expect(seen.length).toBe(120);
-    expect(listOrders(db, ctx, { filter: 'all' }).items[0].at >= listOrders(db, ctx, { filter: 'all' }).items[49].at).toBe(true);
+    expect(seen).toEqual(expected);
   });
 
   it('rejects a malformed cursor', () => {
-    expect(() => listOrders(fresh(), ctx, { filter: 'all', cursor: '%%%' })).toThrow();
+    expect(() => listOrders(fresh(), ctx, { filter: 'all', cursor: '%%%' })).toThrow(BadCursorError);
   });
 
   it('each filter returns exactly its rows and hides the other environment', () => {
@@ -145,6 +146,17 @@ describe('orderDetail', () => {
     const t = orderDetail(db, ctx, o.id)!.timeline!;
     expect(t.map(x => x.text)).toEqual(['Started the wizard', 'Finished step: Company', 'Opened PayPal', 'Payment captured', 'Downloaded PDF (2 pages)', 'EVT_1999']);
     expect(orderDetail(db, ctx, bare.id)!.timeline).toBeNull();
+
+    // Two sessions name the order: the one that captured it wins, even when the other is newer.
+    const two = seedOrder(db);
+    seedEvent(db, { code: 1101, sessionId: 'PAY', ts: '2026-12-02T17:00:00.000Z' });
+    seedEvent(db, { code: 2102, sessionId: 'PAY', ts: '2026-12-02T17:10:00.000Z', props: { orderId: two.id } });
+    seedEvent(db, { code: 1302, sessionId: 'LATER', ts: '2026-12-02T19:00:00.000Z', props: { orderId: two.id } });
+    expect(orderDetail(db, ctx, two.id)!.timeline!.map(x => x.text)).toEqual(['Started the wizard', 'Payment captured']);
+    // With no capture event, the PayPal-opened session is used.
+    const open = seedOrder(db, { status: 'CREATED' });
+    seedEvent(db, { code: 1302, sessionId: 'OPEN', ts: '2026-12-02T19:00:00.000Z', props: { orderId: open.id } });
+    expect(orderDetail(db, ctx, open.id)!.timeline!.map(x => x.text)).toEqual(['Opened PayPal']);
   });
 });
 
@@ -155,19 +167,26 @@ describe('ordersCsv', () => {
     seedOrder(db, { captured_at: '2025-01-01T00:00:00.000Z' });
     seedOrder(db, { paypal_env: 'live' });
     seedCorrection(db);
+    seedOrder(db, { coupon_code: '\tTAB' });
+    seedOrder(db, { coupon_code: '\rCR' });
     const csv = ordersCsv(db, ctx, '30d');
     const lines = csv.trim().split('\r\n');
     expect(lines[0]).toBe('order_id,captured_at,status,stubs,amount_cents,coupon,template,refunded_cents');
-    expect(lines).toHaveLength(2);
-    expect(lines[1]).toMatch(/,2026-12-02T18:00:00.000Z,paid,1,899,/);
-    expect(lines[1]).toContain(`"'=cmd,""x"""`);
-    expect(lines[1]).toContain('template-simple');
+    expect(csv).toContain("'\tTAB");
+    expect(csv).toContain("\"'\rCR\"");
+    expect(lines).toHaveLength(4);
+    const first = lines.find(l => l.includes('template-simple'))!;
+    expect(first).toMatch(/,2026-12-02T18:00:00.000Z,paid,1,899,/);
+    expect(first).toContain(`"'=cmd,""x"""`);
+    expect(first).toContain('template-simple');
     expect(csv).not.toContain('jordan');
-    expect(ordersCsv(db, ctx, 'all').trim().split('\r\n')).toHaveLength(3);
+    expect(ordersCsv(db, ctx, 'all').trim().split('\r\n')).toHaveLength(5);
   });
 });
 
 describe('admin order routes', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   function boot() {
     const { service, paypal, db } = makeService();
     const adm = makeAdmin(db, { ctx });
