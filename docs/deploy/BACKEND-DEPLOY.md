@@ -191,6 +191,21 @@ sandbox payment. PayPal re-sends an event it did not get a 2xx for, up to 25 tim
 The private dashboard at `/admin` stays off until its two secrets are in `.env`. Until then every
 `/api/admin/*` path answers 404 and `/api/health` shows `"admin":false`.
 
+> **Run every step below as the deploy user, never as root.** `node scripts/admin-setup.js`, editing
+> `.env` and `pm2 reload ...` all belong to the user that owns the PM2 processes (`paystubissa`):
+> `su - paystubissa` (or `sudo -u paystubissa -i`) first. Root's PM2 has no such app, so a reload there
+> *starts a second copy* that cannot take the port and restarts in a loop, while the real API keeps
+> running with the old settings and `/api/health` keeps saying `"admin":false`.
+>
+> **Recovery, if that happened:** as root, `pm2 delete <app>` (for example `paystub-api-staging`) and
+> `pm2 save --force`; check that `server/.env` and `server/data/` still belong to the deploy user
+> (`ls -l`; `chown -R paystubissa:paystubissa` if root touched them); then log in as the deploy user and
+> repeat the reload (step 4).
+
+The first start after the traffic-sources release (stage 2) builds the permanent daily totals once from
+the existing events (seconds on a large table) and adds two indexes on `telemetry_events` (the
+indexes are made at boot before the API listens; the totals right after it starts listening).
+
 1. **Deploy the API first.** The order request now carries `meta.templateKey`, which an API from
    before this release rejects as an unknown field, so checkout would fail if the new site build
    were served against it. Both workflows already do it in this order: they ship and reload the API,

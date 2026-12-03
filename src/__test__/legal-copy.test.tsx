@@ -75,8 +75,14 @@ describe('legal copy: a paid document is final, corrections come by code', () =>
     expect(t).toMatch(/at any time before you pay\. After payment, a correction is made with a correction code/);
   });
 
+  it('the Privacy Policy describes the traffic source and the permanent daily totals', () => {
+    const t = textOf(<PrivacyPolicy />);
+    expect(t).toMatch(/the website that referred you \(its domain name only\), any campaign tags in the link you followed, the first page you opened/);
+    expect(t).toMatch(/Before deletion they are reduced to daily totals \(for example, how many visits came from a search engine\) that contain no identifier and cannot be traced to a visit; we keep those totals\./);
+  });
+
   it('the policy date and version moved together', () => {
-    expect(POLICIES_LAST_UPDATED).toBe('December 2, 2026');
-    expect(POLICIES_VERSION).toBe('2026-12-02');
+    expect(POLICIES_LAST_UPDATED).toBe('December 3, 2026');
+    expect(POLICIES_VERSION).toBe('2026-12-03');
   });
 });

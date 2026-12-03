@@ -127,10 +127,12 @@ const PrivacyPolicy = () => (
             you complete (never what you type), the template you pick, whether you ticked the checkout
             confirmation, whether a discount code was accepted (never the code itself), whether a payment
             succeeded or failed with its PayPal order id, the number of stubs and amount paid, your browser type,
-            and timestamps
+            the website that referred you (its domain name only), any campaign tags in the link you followed, the
+            first page you opened, whether you are on a phone, tablet or computer, and timestamps
           </td>
           <td>
-            <strong>Yes</strong> — on our server, for up to 90 days.
+            <strong>Yes</strong> — on our server, for up to 90 days. Before deletion they are reduced to daily
+            totals that contain no identifier, and we keep those totals.
           </td>
         </tr>
       </tbody>
@@ -197,11 +199,15 @@ const PrivacyPolicy = () => (
       wizard steps were completed, template selection (the name of the template you chose), whether the checkout confirmation was ticked, whether a
       discount code was accepted or rejected (never the code itself), whether a payment succeeded, failed or was
       cancelled (with its PayPal order id, the number of stubs and the amount), print and PDF actions,
-      JavaScript errors, and page load time. Each event carries a random identifier stored in your browser so
+      JavaScript errors, page load time, the website that referred you (its domain name only), any campaign tags
+      in the link you followed, the first page you opened, and whether you are on a phone, tablet or computer.
+      Each event carries a random identifier stored in your browser so
       that repeat visits can be grouped; it is not linked to your name or email unless you make a purchase. An
       order is then associated with the activity of the visit it was made in, so that we can see what happened if
       you ask us for help. Events are kept on our server
-      for up to 90 days and then deleted.
+      for up to 90 days and then deleted. Before deletion they are reduced to daily totals (for example, how many
+      visits came from a search engine) that contain no identifier and cannot be traced to a visit; we keep those
+      totals.
     </p>
     <p>
       <strong>What analytics never contains:</strong> we do not send pay stub contents, Social Security
@@ -330,7 +336,8 @@ const PrivacyPolicy = () => (
     <h4>13. Data Retention</h4>
     <p>
       Order records are kept for three years from the date of the order and are then deleted automatically.
-      Usage analytics events are deleted after 90 days. We keep support
+      Usage analytics events are deleted after 90 days; the identifier-free daily totals described in section 6
+      are kept. We keep support
       correspondence only as long as needed to resolve your issue and keep a basic record of it. Server access
       logs are kept for a short period for security and troubleshooting, then discarded. Your pay stub data has
       no retention period on our side, because it never arrives.
