@@ -37,6 +37,13 @@ export const S = {
   PAYMENTS_WEBHOOK_REJECTED: { code: 2107, name: 'payments.webhook.rejected', level: 'warn' },
   // A reversal, dispute, denied or mismatched payment: someone should look.
   PAYMENTS_WEBHOOK_ATTENTION: { code: 2108, name: 'payments.webhook.attention', level: 'warn' },
+
+  // 22xx — admin dashboard sign-in and audit (stdout only, never stored; no secrets in props)
+  ADMIN_LOGIN_OK: { code: 2201, name: 'admin.login.ok', level: 'info' },
+  ADMIN_LOGIN_FAILED: { code: 2202, name: 'admin.login.failed', level: 'warn' },
+  ADMIN_LOCKED_OUT: { code: 2203, name: 'admin.locked_out', level: 'warn' },
+  ADMIN_LOGOUT: { code: 2204, name: 'admin.logout', level: 'info' },
+  ADMIN_ORDER_VIEWED: { code: 2205, name: 'admin.order.viewed', level: 'info' },
 } as const satisfies Record<string, SiteCode>;
 
 /** `[2102] payments.order.captured {"orderId":"X"}` â€” the one line format used everywhere. */

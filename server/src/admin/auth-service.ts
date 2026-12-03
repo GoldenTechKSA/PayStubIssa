@@ -1,0 +1,177 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type Database from 'better-sqlite3';
+import { HttpError } from '../lib/errors';
+import { S, type SiteCode } from '../telemetry/codes';
+import type { Props } from '../telemetry/scrub';
+import { verifyPassword } from './password';
+import { verifyTotp } from './totp';
+
+export type AuditEvent = 'login_ok' | 'login_failed' | 'locked_out' | 'logout' | 'order_viewed';
+
+export interface AuditRow {
+  at: string;
+  event: AuditEvent;
+  ip: string | null;
+  userAgent: string | null;
+  orderId: string | null;
+}
+
+export interface AdminAuthDeps {
+  db: Database.Database;
+  passwordHash: string;
+  totpSecret: string;
+  idleMinutes: number;
+  maxHours: number;
+  now?: () => Date;
+  log?: (site: SiteCode, props?: Props) => void;
+}
+
+interface Who {
+  ip?: string;
+  userAgent?: string;
+  orderId?: string;
+}
+
+const MIN_MS = 60 * 1000;
+const DAY_MS = 24 * 60 * MIN_MS;
+const IP_MAX_FAILURES = 5;
+const IP_WINDOW_MS = 15 * MIN_MS;
+const GLOBAL_MAX_FAILURES = 30;
+const GLOBAL_WINDOW_MS = 60 * MIN_MS;
+const LOCK_MS = 15 * MIN_MS;
+const AUDIT_RETENTION_DAYS = 90;
+const USER_AGENT_MAX = 256;
+const LAST_STEP_KEY = 'totp_last_step';
+
+const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
+
+export class AdminAuthService {
+  private readonly now: () => Date;
+  private readonly log: (site: SiteCode, props?: Props) => void;
+
+  constructor(private readonly deps: AdminAuthDeps) {
+    this.now = deps.now ?? (() => new Date());
+    this.log = deps.log ?? (() => undefined);
+  }
+
+  /** Throws HttpError(401,'ADMIN_SIGN_IN_FAILED') or HttpError(429,'ADMIN_LOCKED'). */
+  login(input: { password: string; code: string; ip?: string; userAgent?: string }): { token: string } {
+    const who = { ip: input.ip, userAgent: input.userAgent };
+    const nowMs = this.now().getTime();
+
+    if (this.isLockedOut(input.ip ?? null, nowMs)) {
+      this.audit('locked_out', who);
+      this.log(S.ADMIN_LOCKED_OUT);
+      throw new HttpError(429, 'ADMIN_LOCKED', 'Too many failed sign-in attempts. Try again later.');
+    }
+
+    // Evaluate both factors every time so timing does not reveal which one was wrong.
+    const passwordOk = verifyPassword(String(input.password ?? ''), this.deps.passwordHash);
+    const step = verifyTotp(this.deps.totpSecret, String(input.code ?? ''), nowMs, this.lastStep());
+    if (!passwordOk || step === null) {
+      this.audit('login_failed', who);
+      this.log(S.ADMIN_LOGIN_FAILED);
+      throw new HttpError(401, 'ADMIN_SIGN_IN_FAILED', 'Sign-in failed.');
+    }
+
+    const token = randomBytes(32).toString('base64url');
+    const at = new Date(nowMs).toISOString();
+    this.deps.db.transaction(() => {
+      this.deps.db
+        .prepare('INSERT INTO admin_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run(LAST_STEP_KEY, String(step));
+      this.deps.db.prepare('DELETE FROM admin_sessions').run();
+      this.deps.db
+        .prepare('INSERT INTO admin_sessions (token_hash, created_at, last_seen_at, ip, user_agent) VALUES (?, ?, ?, ?, ?)')
+        .run(sha256(token), at, at, input.ip ?? null, clip(input.userAgent));
+    })();
+    this.audit('login_ok', who);
+    this.log(S.ADMIN_LOGIN_OK);
+    return { token };
+  }
+
+  /** True and refreshes last_seen when the token names a live session. */
+  check(token: string | undefined): boolean {
+    if (!token) return false;
+    const hash = sha256(token);
+    const row = this.deps.db
+      .prepare('SELECT created_at, last_seen_at FROM admin_sessions WHERE token_hash = ?')
+      .get(hash) as { created_at: string; last_seen_at: string } | undefined;
+    if (!row) return false;
+    const nowMs = this.now().getTime();
+    const idleOk = nowMs - Date.parse(row.last_seen_at) <= this.deps.idleMinutes * MIN_MS;
+    const absoluteOk = nowMs - Date.parse(row.created_at) <= this.deps.maxHours * 60 * MIN_MS;
+    if (!idleOk || !absoluteOk) {
+      this.deps.db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(hash);
+      return false;
+    }
+    this.deps.db
+      .prepare('UPDATE admin_sessions SET last_seen_at = ? WHERE token_hash = ?')
+      .run(new Date(nowMs).toISOString(), hash);
+    return true;
+  }
+
+  logout(token: string | undefined, who: { ip?: string; userAgent?: string } = {}): void {
+    if (token) this.deps.db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(sha256(token));
+    this.audit('logout', who);
+    this.log(S.ADMIN_LOGOUT);
+  }
+
+  audit(event: AuditEvent, who: Who = {}): void {
+    this.deps.db
+      .prepare('INSERT INTO admin_audit (at, event, ip, user_agent, order_id) VALUES (?, ?, ?, ?, ?)')
+      .run(this.now().toISOString(), event, who.ip ?? null, clip(who.userAgent), who.orderId ?? null);
+  }
+
+  recentAudit(limit: number): AuditRow[] {
+    const rows = this.deps.db
+      .prepare('SELECT at, event, ip, user_agent, order_id FROM admin_audit ORDER BY at DESC, id DESC LIMIT ?')
+      .all(limit) as Array<{ at: string; event: AuditEvent; ip: string | null; user_agent: string | null; order_id: string | null }>;
+    return rows.map(r => ({ at: r.at, event: r.event, ip: r.ip, userAgent: r.user_agent, orderId: r.order_id }));
+  }
+
+  /** Audit rows older than 90 days and expired sessions. */
+  prune(): void {
+    const nowMs = this.now().getTime();
+    this.deps.db
+      .prepare('DELETE FROM admin_audit WHERE at < ?')
+      .run(new Date(nowMs - AUDIT_RETENTION_DAYS * DAY_MS).toISOString());
+    this.deps.db
+      .prepare('DELETE FROM admin_sessions WHERE last_seen_at < ? OR created_at < ?')
+      .run(
+        new Date(nowMs - this.deps.idleMinutes * MIN_MS).toISOString(),
+        new Date(nowMs - this.deps.maxHours * 60 * MIN_MS).toISOString(),
+      );
+  }
+
+  private lastStep(): number {
+    const row = this.deps.db.prepare('SELECT value FROM admin_state WHERE key = ?').get(LAST_STEP_KEY) as
+      | { value: string }
+      | undefined;
+    const n = row ? Number(row.value) : -1;
+    return Number.isFinite(n) ? n : -1;
+  }
+
+  /**
+   * Derived from `login_failed` rows so a restart does not reset it. Refused attempts are
+   * recorded as `locked_out`, which is not counted: a lockout cannot extend itself.
+   */
+  private isLockedOut(ip: string | null, nowMs: number): boolean {
+    const lockedBy = (sinceMs: number, max: number, ipFilter: boolean): boolean => {
+      const since = new Date(nowMs - sinceMs).toISOString();
+      const row = (ipFilter
+        ? this.deps.db
+            .prepare("SELECT COUNT(*) AS n, MAX(at) AS last FROM admin_audit WHERE event = 'login_failed' AND at >= ? AND ip IS ?")
+            .get(since, ip)
+        : this.deps.db
+            .prepare("SELECT COUNT(*) AS n, MAX(at) AS last FROM admin_audit WHERE event = 'login_failed' AND at >= ?")
+            .get(since)) as { n: number; last: string | null };
+      return row.n >= max && row.last !== null && nowMs < Date.parse(row.last) + LOCK_MS;
+    };
+    return lockedBy(IP_WINDOW_MS, IP_MAX_FAILURES, true) || lockedBy(GLOBAL_WINDOW_MS, GLOBAL_MAX_FAILURES, false);
+  }
+}
+
+function clip(userAgent: string | undefined): string | null {
+  return userAgent ? userAgent.slice(0, USER_AGENT_MAX) : null;
+}
