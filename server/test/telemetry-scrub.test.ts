@@ -49,4 +49,16 @@ describe('scrubProps', () => {
     expect(props?.landingPath).not.toContain('@');
     expect(removed).toEqual(['landingPath:value']);
   });
+
+  it('keeps a numeric campaign tag of [1006], and only there; still redacts an email-shaped tag', () => {
+    expect(scrubProps({ utmCampaign: '21034567890', utmSource: '123456789', utmMedium: 'cpc' }, 1006)).toEqual({
+      props: { utmCampaign: '21034567890', utmSource: '123456789', utmMedium: 'cpc' },
+      removed: [],
+    });
+    expect(scrubProps({ utmCampaign: '21034567890' }, 1002).props).toEqual({ utmCampaign: REDACTED });
+    expect(scrubProps({ utmCampaign: '21034567890' }).props).toEqual({ utmCampaign: REDACTED });
+    expect(scrubProps({ utmSource: 'jane@example.com' }, 1006)).toEqual({ props: { utmSource: REDACTED }, removed: ['utmSource:value'] });
+    // Outside the tag alphabet the full scrub applies.
+    expect(scrubProps({ utmCampaign: 'id 123-45-6789' }, 1006).props).toEqual({ utmCampaign: `id ${REDACTED}` });
+  });
 });

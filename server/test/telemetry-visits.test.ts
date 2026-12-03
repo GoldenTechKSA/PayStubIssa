@@ -172,3 +172,23 @@ describe('visit rows and a client clock that runs ahead', () => {
     expect(visits(db)).toHaveLength(0);
   });
 });
+
+describe('numeric campaign tags', () => {
+  it('reach the event and the visit row with no [2003] line; an email-shaped tag is still redacted', () => {
+    const db = openDatabase(':memory:');
+    const lines: string[] = [];
+    const svc = new TelemetryService({ db, enabled: true, retentionDays: 90, timeZone: 'America/Los_Angeles', out: l => lines.push(l) });
+    const r = svc.ingest(batch([visit({ landingPath: '/', utmSource: 'google', utmMedium: 'cpc', utmCampaign: '21034567890' })]), IPHONE);
+    expect(r.scrubbed).toEqual([]);
+    expect(lines.some(l => l.includes('[2003]'))).toBe(false);
+    const row = visits(db)[0];
+    expect([row.utm_campaign, row.source]).toEqual(['21034567890', 'campaign:google']);
+    expect(JSON.parse((db.prepare('SELECT props_json FROM telemetry_events').get() as any).props_json).utmCampaign).toBe('21034567890');
+
+    const r2 = svc.ingest(batch([visit({ landingPath: '/', utmSource: 'jane@example.com' })], 's_otherone123'), IPHONE);
+    expect(r2.scrubbed).toEqual(['utmSource:value']);
+    expect(lines.some(l => l.includes('[2003]'))).toBe(true);
+    const second = visits(db).find(v => v.session_id === 's_otherone123');
+    expect([second.utm_source, second.source]).toEqual([null, 'direct']);
+  });
+});

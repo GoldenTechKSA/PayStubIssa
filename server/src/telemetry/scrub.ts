@@ -40,16 +40,28 @@ function isDenied(key: string, value: Primitive): boolean {
   return DENY_SUBSTRINGS.some(s => k.includes(s));
 }
 
+/**
+ * The campaign tags of the visit-started event [1006]. Ad platforms put long numeric ids in them (a campaign id is often
+ * 10 or 11 digits), which the digit patterns would take for an SSN, EIN or account number; a tag in the strict tag
+ * alphabet (letters, digits, `_ . -`, at most 64) is checked for an email address only.
+ */
+const VISIT_STARTED = 1006;
+const UTM_KEYS: ReadonlySet<string> = new Set(['utmSource', 'utmMedium', 'utmCampaign']);
+const UTM_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+const redactEmail = (value: string) => (value.includes('@') ? value.replace(EMAIL_RE, REDACTED) : value);
+
 function redact(value: string): string {
-  return value.replace(EMAIL_RE, REDACTED).replace(SSN_RE, REDACTED).replace(EIN_RE, REDACTED).replace(DIGIT_RUN_RE, REDACTED);
+  return redactEmail(value).replace(SSN_RE, REDACTED).replace(EIN_RE, REDACTED).replace(DIGIT_RUN_RE, REDACTED);
 }
 
 /**
  * Returns a copy of `props` with denied keys removed and identifier-shaped digit runs
  * replaced. `removed` lists what changed: `key` for a dropped key, `key:value` for a
- * redacted string, so the caller can log a `[2003]` warning naming the leak.
+ * redacted string, so the caller can log a `[2003]` warning naming the leak. `code` is the event's site code: the
+ * campaign tags of [1006] keep their digits (see UTM_KEYS).
  */
-export function scrubProps(props: Props | undefined): { props: Props | undefined; removed: string[] } {
+export function scrubProps(props: Props | undefined, code?: number): { props: Props | undefined; removed: string[] } {
   if (!props) return { props: undefined, removed: [] };
   const out: Props = {};
   const removed: string[] = [];
@@ -59,7 +71,7 @@ export function scrubProps(props: Props | undefined): { props: Props | undefined
       continue;
     }
     if (typeof value === 'string') {
-      const clean = redact(value);
+      const clean = code === VISIT_STARTED && UTM_KEYS.has(key) && UTM_RE.test(value) ? redactEmail(value) : redact(value);
       if (clean !== value) removed.push(`${key}:value`);
       out[key] = clean;
     } else {

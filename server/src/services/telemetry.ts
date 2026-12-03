@@ -110,7 +110,7 @@ export class TelemetryService {
     const ua = userAgent ? userAgent.slice(0, USER_AGENT_MAX) : null;
     const visits: VisitRow[] = [];
     const rows: InsertRow[] = batch.events.map(e => {
-      const { props, removed } = scrubProps(e.props);
+      const { props, removed } = scrubProps(e.props, e.code);
       scrubbed.push(...removed);
       const ts = new Date(e.ts).toISOString();
       if (e.code === VISIT_STARTED) {
