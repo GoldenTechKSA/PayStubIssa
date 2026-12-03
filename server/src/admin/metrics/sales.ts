@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { OrderRow } from '../../db';
 import type { AdminCtx } from '../../routes/admin';
 import type { PriceTier } from '../../services/pricing';
-import { factsOf, isCorrectionRow, isPaid, type OrderFacts } from '../order-facts';
+import { capturedOf, factsOf, isCorrectionRow, isPaid, type OrderFacts } from '../order-facts';
 import { localDay, rangeBounds, threeFullMonthsBefore, type RangeBounds, type RangeKey } from '../time';
 import type { DayPoint, NamedCount, SalesResponse } from '../types';
 
@@ -16,9 +16,6 @@ interface Paid {
   cents: number;
   day: string; // local capture day
 }
-
-/** What a paid order brought in: the captured amount, or the order total when capture was not recorded. */
-const capturedOf = (r: OrderRow): number => r.captured_cents ?? r.total_cents;
 
 const dayMs = (day: string) => Date.parse(`${day}T00:00:00Z`);
 const dayString = (ms: number) => new Date(ms).toISOString().slice(0, 10);

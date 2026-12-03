@@ -3,9 +3,12 @@ import rateLimit from 'express-rate-limit';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { AdminAuthService } from '../admin/auth-service';
+import { BadCursorError, listOrders, orderDetail, ordersCsv } from '../admin/metrics/orders';
 import { salesSummary } from '../admin/metrics/sales';
+import { ORDER_FILTERS, type OrderFilter } from '../admin/types';
 import { RANGE_KEYS, type RangeKey } from '../admin/time';
 import { HttpError } from '../lib/errors';
+import { orderIdParam } from './schemas';
 import type { PriceTier } from '../services/pricing';
 
 export const ADMIN_COOKIE = 'psi_admin';
@@ -122,6 +125,48 @@ export function adminRouter(deps: AdminDeps | null): express.Router {
     const raw = req.query.range ?? '30d';
     if (typeof raw !== 'string' || !RANGE_KEYS.includes(raw as RangeKey)) throw new HttpError(400, 'BAD_RANGE', 'Unknown range.');
     res.json(salesSummary(deps.readDb, deps.ctx, raw as RangeKey));
+  });
+
+  const rangeOf = (raw: unknown): RangeKey => {
+    if (typeof raw !== 'string' || !RANGE_KEYS.includes(raw as RangeKey)) throw new HttpError(400, 'BAD_RANGE', 'Unknown range.');
+    return raw as RangeKey;
+  };
+
+  router.get('/orders', (req, res) => {
+    const filter = req.query.filter ?? 'all';
+    if (typeof filter !== 'string' || !ORDER_FILTERS.includes(filter as OrderFilter)) throw new HttpError(400, 'BAD_FILTER', 'Unknown filter.');
+    const { q, cursor } = req.query;
+    if ((q !== undefined && typeof q !== 'string') || (cursor !== undefined && typeof cursor !== 'string')) {
+      throw new HttpError(400, 'BAD_REQUEST', 'Bad query.');
+    }
+    try {
+      res.json(listOrders(deps.readDb, deps.ctx, { filter: filter as OrderFilter, search: q, cursor }));
+    } catch (err) {
+      if (err instanceof BadCursorError) throw new HttpError(400, 'BAD_CURSOR', 'Bad cursor.');
+      throw err;
+    }
+  });
+
+  router.get('/orders.csv', (req, res) => {
+    const range = rangeOf(req.query.range ?? '30d');
+    const csv = ordersCsv(deps.readDb, deps.ctx, range);
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="orders-${range}.csv"`);
+    res.send(csv);
+  });
+
+  router.get('/orders/:id', (req, res) => {
+    const parsed = orderIdParam.safeParse(req.params);
+    if (!parsed.success) throw new HttpError(404, 'ORDER_NOT_FOUND', 'No such order.');
+    const order = orderDetail(deps.readDb, deps.ctx, parsed.data.id);
+    if (!order) throw new HttpError(404, 'ORDER_NOT_FOUND', 'No such order.');
+    // The record of who looked must never stop the answer.
+    try {
+      auth.audit('order_viewed', { orderId: order.id, ...who(req) });
+    } catch {
+      console.error('[admin] could not write the audit row for an order view');
+    }
+    res.json(order);
   });
 
   deps.extraRoutes?.(router);

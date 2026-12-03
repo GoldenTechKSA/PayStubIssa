@@ -88,3 +88,12 @@ export function seedCorrectionCode(
     'INSERT INTO correction_codes (code, order_id, max_qty, created_at, expires_at, used_at) VALUES (?, ?, 1, ?, ?, ?)',
   ).run(c.code, c.orderId ?? 'ORIGINAL', c.createdAt, c.expiresAt, c.usedAt ?? null);
 }
+
+export function seedWebhookEvent(
+  db: Database.Database,
+  e: { id: string; eventType: string; receivedAt: string; outcome?: string; orderId?: string | null; amountCents?: number | null },
+): void {
+  db.prepare(
+    'INSERT INTO paypal_webhook_events (id, event_type, received_at, outcome, order_id, capture_id, amount_cents) VALUES (?, ?, ?, ?, ?, NULL, ?)',
+  ).run(e.id, e.eventType, e.receivedAt, e.outcome ?? 'recorded', e.orderId ?? null, e.amountCents ?? null);
+}

@@ -88,3 +88,6 @@ export function stateOf(row: OrderRow): OrderState {
 export function isPaid(row: OrderRow, env: string): boolean {
   return row.status === 'COMPLETED' && row.paypal_env === env && !isCorrectionRow(row);
 }
+
+/** What an order brought in: the captured amount, or the order total when capture was not recorded. */
+export const capturedOf = (r: OrderRow): number => r.captured_cents ?? r.total_cents;

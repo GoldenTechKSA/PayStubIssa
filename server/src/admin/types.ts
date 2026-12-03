@@ -1,3 +1,4 @@
+import type { OrderState } from './order-facts';
 import type { RangeKey } from './time';
 
 export interface Delta {
@@ -51,4 +52,54 @@ export interface SalesResponse {
     refunds: number;
     refundRate: number | null;
   };
+}
+
+export type OrderFilter = 'all' | 'paid' | 'created' | 'failed' | 'refunded' | 'disputed' | 'corrections' | 'not_downloaded';
+export const ORDER_FILTERS: readonly OrderFilter[] = ['all', 'paid', 'created', 'failed', 'refunded', 'disputed', 'corrections', 'not_downloaded'];
+
+export interface OrderListItem {
+  id: string;
+  at: string;
+  stubs: number | null;
+  cents: number;
+  state: OrderState;
+  /** null = no payment session on record (activity older than retention, or unknown). */
+  downloaded: boolean | null;
+}
+export interface OrdersListResponse {
+  items: OrderListItem[];
+  nextCursor: string | null;
+}
+export interface TimelineItem {
+  at: string;
+  code: number;
+  text: string;
+}
+export interface OrderDetailResponse {
+  id: string;
+  state: OrderState;
+  env: string;
+  createdAt: string;
+  capturedAt: string | null;
+  cents: number;
+  stubs: number | null;
+  unitCents: number | null;
+  couponCode: string | null;
+  discountCents: number;
+  buyer: { name: string | null; email: string | null } | null;
+  captureId: string | null;
+  templateKey: string | null;
+  termsVersion: string | null;
+  attestedAt: string | null;
+  refundedCents: number | null;
+  refundedAt: string | null;
+  reversedAt: string | null;
+  disputedAt: string | null;
+  correctsOrderId: string | null;
+  correctedByOrderIds: string[];
+  correctionCodes: { code: string; createdAt: string; expiresAt: string; usedAt: string | null }[];
+  /** null when no telemetry remains for the order's session. */
+  timeline: TimelineItem[] | null;
+  webhookEvents: { at: string; eventType: string; outcome: string; cents: number | null }[];
+  correctionCommand: string;
 }
