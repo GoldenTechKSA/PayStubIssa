@@ -123,13 +123,15 @@ export function notDownloadedSince(db: Database.Database, ctx: AdminCtx, since: 
 export function listOrders(
   db: Database.Database,
   ctx: AdminCtx,
-  q: { filter: OrderFilter; search?: string; cursor?: string },
+  /** `completedOnly` leaves out checkouts that were opened and never finished (CREATED, FAILED); the Overview's latest orders use it. */
+  q: { filter: OrderFilter; search?: string; cursor?: string; completedOnly?: boolean },
 ): OrdersListResponse {
   const search = q.search?.trim() ?? '';
   if (search.length > SEARCH_MAX) return { items: [], nextCursor: null };
 
   const params: Record<string, string | number> = { env: ctx.paypalEnv, limit: PAGE + 1 };
   const where = [VISIBLE, `(${FILTER_SQL[q.filter]})`];
+  if (q.completedOnly) where.push("o.status = 'COMPLETED'");
   if (q.filter === 'not_downloaded') params.hourAgo = new Date(ctx.now().getTime() - HOUR_MS).toISOString();
   if (search !== '') {
     params.q = search;

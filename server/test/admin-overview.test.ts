@@ -68,6 +68,16 @@ describe('attention rules', () => {
     expect([i.level, i.key, i.link]).toEqual(['critical', 'dispute-rate', { section: 'sales' }]);
   });
 
+  it('needs at least two disputed orders in the window before the rate alert fires', () => {
+    const lastOctober = '2026-10-10T18:00:00.000Z';
+    const one = fresh();
+    for (let i = 0; i < 9; i++) seedOrder(one, { captured_at: lastOctober });
+    seedOrder(one, { captured_at: lastOctober, disputed_at: '2026-10-12T18:00:00.000Z' }); // 1 of 10: 10%, one order
+    expect(keys(one)).toEqual([]);
+    seedOrder(one, { captured_at: lastOctober, reversed_at: '2026-10-13T18:00:00.000Z' }); // a reversal counts as the second
+    expect(keys(one)).toEqual(['dispute-rate']);
+  });
+
   it.each([
     [1404, 'spike:1404'],
     [2103, 'spike:2103'],
@@ -252,6 +262,17 @@ describe('overview', () => {
     const db = fresh();
     for (let i = 0; i < 7; i++) seedOrder(db, { created_at: ago(i * HOUR), captured_at: ago(i * HOUR) });
     expect(overview(db, ctx, '30d', extra).latestOrders).toHaveLength(5);
+  });
+
+  it('lists completed orders and corrections only: an abandoned or failed checkout is not a latest order', () => {
+    const db = fresh();
+    const paid = seedOrder(db, { created_at: ago(5 * HOUR), captured_at: ago(5 * HOUR) });
+    const refunded = seedOrder(db, { created_at: ago(4 * HOUR), captured_at: ago(4 * HOUR), refunded_at: ago(1 * HOUR), refunded_cents: 899 });
+    const fix = seedCorrection(db);
+    seedOrder(db, { status: 'CREATED', created_at: ago(2 * HOUR) });
+    seedOrder(db, { status: 'FAILED', created_at: ago(1 * HOUR) });
+    const got = overview(db, ctx, '30d', extra).latestOrders.map(o => o.id).sort();
+    expect(got).toEqual([paid.id, refunded.id, fix.id].sort());
   });
 
   it('counts visitors and funnel sessions, leaving robots out', () => {
