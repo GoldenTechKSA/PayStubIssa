@@ -158,10 +158,16 @@ export interface VisitorsResponse {
   fromRollup: boolean;
   /** partial: some days in the range have no totals row (never written, or events deleted before they were totalled). Raw ranges are never partial. */
   partial: boolean;
-  /** First local day with any visit row, when it falls inside the range and the range starts earlier; days before it have no source or device data. */
+  /** First local day with source and device data, when it falls inside the range and the range starts earlier; days before it have none. Raw: the first visit row. Totals: the first day with a named source in the permanent totals (visit rows are deleted at retention). */
   untrackedBefore: string | null;
-  /** Distinct visitors (raw: across the range; totals: the sum of the calendar months' distinct visitors, so a person seen in two months counts twice). */
+  /** Distinct visitors (raw: across the range; totals: the sum of the calendar months' distinct visitors, so a person seen in two months counts twice). `previous` is null when any month of the previous period has no figure. */
   visitors: Delta;
+  /**
+   * true when the 12m/all `visitors` figure is incomplete: some calendar month in the range has no stored monthly figure and counts as 0
+   * (the previous-period figure is null instead when any of its months lacks one). That figure is a sum of monthly distinct visitors,
+   * so a person seen in two months counts in both. Always false for raw ranges.
+   */
+  visitorsPartial: boolean;
   sessions: number;
   /** Visitors with no earlier event on record. */
   newVisitors: number;

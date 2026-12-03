@@ -4,8 +4,8 @@ import type Database from 'better-sqlite3';
 import { createApp } from '../src/app';
 import { openDatabase } from '../src/db';
 import { visitorsRaw, visitorsSummary, visitorsTotals } from '../src/admin/metrics/visitors';
-import { RollupService } from '../src/admin/rollup';
-import { dayStartUtc } from '../src/admin/time';
+import { RollupService, windowData } from '../src/admin/rollup';
+import { addDays, dayStartUtc } from '../src/admin/time';
 import type { AdminCtx } from '../src/routes/admin';
 import { makeAdmin, makeService, makeTelemetry, makeWebhooks, rules, testConfig } from './helpers';
 import { seedEvent, seedOrder, seedVisit } from './admin-fixtures';
@@ -105,6 +105,25 @@ describe('visitorsSummary from raw events', () => {
     noNaN(v);
   });
 
+  it('buckets byDay from one window exactly as a window per day would', () => {
+    const db = fresh();
+    seedWeek(db);
+    // A session that straddles local midnight, and one filtered session on another day.
+    ev(db, 'mid', 'vm', 1002, at('2026-12-01', '07:30'), { path: '/' }); // 23:30 on 11-30 local
+    ev(db, 'mid', 'vm', 1101, at('2026-12-01', '08:30')); // 00:30 on 12-01 local
+    seedVisit(db, { sessionId: 'mid', visitorId: 'vm', source: 'google', device: 'phone', localDay: '2026-11-30', startedAt: at('2026-12-01', '07:30') });
+    for (const filter of [{}, { device: 'phone' as const }, { source: 'google' }]) {
+      const v = visitorsSummary(db, ctx, '7d', filter);
+      for (const p of v.byDay) {
+        const from = dayStartUtc(p.day, TZ);
+        const next = dayStartUtc(addDays(p.day, 1), TZ);
+        const d = windowData(db, 'sandbox', from, next, filter);
+        expect(p, `${p.day} ${JSON.stringify(filter)}`).toEqual({ day: p.day, visitors: d.visitors.size, started: d.stages.get('started')!.size });
+      }
+      expect(v.byDay.some(p => p.visitors > 0)).toBe(true);
+    }
+  });
+
   it('narrows every number by device and by source; no-visit-row sessions are unknown', () => {
     const db = fresh();
     seedWeek(db);
@@ -152,6 +171,12 @@ describe('visitorsSummary from raw events', () => {
     noNaN(v);
   });
 });
+
+const seedAndFresh = () => {
+  const db = fresh();
+  seedWeek(db);
+  return db;
+};
 
 describe('visitorsSummary from the permanent totals', () => {
   /** Three sessions from each source on each day, so no source is folded into `other`. */
@@ -223,10 +248,49 @@ describe('visitorsSummary from the permanent totals', () => {
     expect(v.fromRollup).toBe(true);
     expect(v.byDay.map(d => d.day)).toContain('2026-12');
     expect(v.sessions).toBe(25); // the 24 of the two days and the one on 2026-11-20
-    expect(v.visitors.previous).toBe(0);
+    expect(v.visitors.previous).toBeNull(); // the previous 12 months have no monthly figures
     const all = visitorsSummary(db, { ...ctx, now: () => clock }, 'all', {});
     expect(all.sessions).toBe(25);
     expect(all.visitors.previous).toBeNull();
+  });
+
+  it('does not lose untrackedBefore to the deletion of visit rows: it comes from the totals', () => {
+    const db = fresh();
+    const clock = new Date('2026-12-03T20:00:00Z');
+    ev(db, 'early', 've', 1002, at('2026-11-20', '18:00'), { path: '/' }); // before visit rows existed: unknown
+    seedVisit(db, { sessionId: 'tracked', visitorId: 'vt', source: 'google', localDay: '2026-12-01', startedAt: at('2026-12-01', '18:00') });
+    ev(db, 'tracked', 'vt', 1002, at('2026-12-01', '18:00'), { path: '/' });
+    new RollupService({ db, tz: TZ, paypalEnv: 'sandbox', retentionDays: 90, now: () => clock }).run({ force: true });
+    const c = { ...ctx, now: () => clock };
+    expect(visitorsSummary(db, c, '12m', {}).untrackedBefore).toBe('2026-12-01');
+    db.prepare('DELETE FROM telemetry_visits').run(); // what the retention prune does
+    expect(visitorsSummary(db, c, '12m', {}).untrackedBefore).toBe('2026-12-01');
+    expect(visitorsSummary(db, c, 'all', {}).untrackedBefore).toBe('2026-12-01');
+    // Tracking from the first day of data: nothing is untracked, with or without the visit rows.
+    const db2 = fresh();
+    seedVisit(db2, { sessionId: 'first', source: 'google', localDay: '2026-12-01', startedAt: at('2026-12-01', '18:00') });
+    ev(db2, 'first', 'vf', 1002, at('2026-12-01', '18:00'), { path: '/' });
+    new RollupService({ db: db2, tz: TZ, paypalEnv: 'sandbox', retentionDays: 90, now: () => clock }).run({ force: true });
+    db2.prepare('DELETE FROM telemetry_visits').run();
+    expect(visitorsSummary(db2, c, '12m', {}).untrackedBefore).toBeNull();
+    expect(visitorsSummary(db2, c, 'all', {}).untrackedBefore).toBeNull();
+  });
+
+  it('labels the monthly visitors figure: partial when a month lacks one, previous null when any previous month does', () => {
+    const db = fresh();
+    const put = db.prepare("INSERT INTO daily_stats (day, metric, dim, value) VALUES (?, 'visitors_month', '', ?)");
+    put.run('2026-12', 7);
+    const range = ['2026-11-30', '2026-12-01'];
+    let v = visitorsTotals(db, '12m', range, { from: '2026-09', to: '2026-11' });
+    expect([v.visitors, v.visitorsPartial]).toEqual([{ value: 7, previous: null }, true]); // November and September-October have no figure
+    put.run('2026-11', 5);
+    v = visitorsTotals(db, '12m', range, { from: '2026-09', to: '2026-11' });
+    expect([v.visitors.value, v.visitorsPartial, v.visitors.previous]).toEqual([12, false, null]); // two previous months, none stored
+    put.run('2026-09', 1);
+    put.run('2026-10', 2);
+    v = visitorsTotals(db, '12m', range, { from: '2026-09', to: '2026-11' });
+    expect(v.visitors.previous).toBe(3);
+    expect(visitorsSummary(seedAndFresh(), ctx, '7d', {}).visitorsPartial).toBe(false);
   });
 
   it('treats a day without totals as no data and says the range is partial', () => {

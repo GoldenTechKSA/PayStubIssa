@@ -119,7 +119,17 @@ export interface WindowFilter {
  * The roll-up writes these figures to `daily_stats`; the Visitors and Funnel pages compute them again
  * from here, so a figure does not change when a range switches from raw events to totals.
  */
-export function windowData(db: Database.Database, paypalEnv: string, from: string, to: string, filter: WindowFilter = {}) {
+/**
+ * Parts a caller that does not show them can switch off (the roll-up turns nothing off): `newVisitors` is the first-seen
+ * probe per visitor, `orders` the per-order attribution (it also fills the funnel's `paid` stage and `paidBySession`).
+ */
+export interface WindowOptions {
+  newVisitors?: boolean;
+  orders?: boolean;
+}
+
+export function windowData(db: Database.Database, paypalEnv: string, from: string, to: string, filter: WindowFilter = {}, opts: WindowOptions = {}) {
+  const { newVisitors: wantNew = true, orders: wantOrders = true } = opts;
   const { bots, visits } = botSessions(db, from, to);
   const all = db
     .prepare('SELECT session_id, visitor_id, ts, code, level, source, props_json, user_agent FROM telemetry_events WHERE ts >= ? AND ts < ? ORDER BY ts, id')
@@ -145,7 +155,7 @@ export function windowData(db: Database.Database, paypalEnv: string, from: strin
   // New = no earlier event of the visitor on record (history older than the raw data is unknown).
   const earlier = db.prepare('SELECT 1 FROM telemetry_events WHERE visitor_id = ? AND ts < ? LIMIT 1');
   let newVisitors = 0;
-  for (const v of visitors) if (!earlier.get(v, from)) newVisitors += 1;
+  if (wantNew) for (const v of visitors) if (!earlier.get(v, from)) newVisitors += 1;
 
   const pageViews: Counter = new Map();
   const pagesBySession = new Map<string, number>();
@@ -219,9 +229,11 @@ export function windowData(db: Database.Database, paypalEnv: string, from: strin
   const ordersBySource: Counter = new Map();
   const revenueBySource: Counter = new Map();
   const ordersByDevice: Counter = new Map();
-  const captured = db
-    .prepare("SELECT * FROM orders WHERE status = 'COMPLETED' AND captured_at >= ? AND captured_at < ? ORDER BY captured_at, id")
-    .all(from, to) as OrderRow[];
+  const captured = wantOrders
+    ? (db
+        .prepare("SELECT * FROM orders WHERE status = 'COMPLETED' AND captured_at >= ? AND captured_at < ? ORDER BY captured_at, id")
+        .all(from, to) as OrderRow[])
+    : [];
   const firstPaidEvent = db.prepare(
     "SELECT session_id FROM telemetry_events WHERE code = 2102 AND json_extract(props_json, '$.orderId') = ? ORDER BY ts, id LIMIT 1",
   );

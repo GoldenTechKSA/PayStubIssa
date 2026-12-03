@@ -45,8 +45,8 @@ export function funnelSummary(
   compare: boolean,
 ): FunnelResponse {
   const b = rangeBounds(range, ctx.now(), ctx.tz);
-  const w = windowData(db, ctx.paypalEnv, b.from!, b.to, filter);
-  const prev = compare && b.prevFrom !== null && b.prevTo !== null ? windowData(db, ctx.paypalEnv, b.prevFrom, b.prevTo, filter) : null;
+  const w = windowData(db, ctx.paypalEnv, b.from!, b.to, filter, { newVisitors: false });
+  const prev = compare && b.prevFrom !== null && b.prevTo !== null ? windowData(db, ctx.paypalEnv, b.prevFrom, b.prevTo, filter, { newVisitors: false }) : null;
   const stages: FunnelResponse['stages'] = FUNNEL_STAGES.map((stage: FunnelStage) => ({
     stage,
     sessions: w.stages.get(stage)!.size,

@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { AdminCtx } from '../../routes/admin';
 import { routeOf, windowData, type Counter } from '../rollup';
-import { addDays, dayStartUtc, localDay, localHour, rangeBounds, type RangeKey } from '../time';
+import { addDays, localDay, localHour, rangeBounds, type RangeKey } from '../time';
 import type { Delta, SourceRow, VisitorsResponse } from '../types';
 import { sourceLabel, type Device } from '../visit-classify';
 
@@ -69,6 +69,27 @@ function untrackedBefore(db: Database.Database, firstDay: string | null, lastDay
   return first > firstDay && first <= lastDay ? first : null;
 }
 
+const nextMonthOf = (month: string) => {
+  const [y, m] = month.split('-').map(Number);
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+};
+
+/**
+ * Totals path: the visit rows are deleted at retention, so the first tracked day is read from the permanent totals
+ * instead: the earliest day with a by-source row that is not `unknown` (before visit rows existed every session was `unknown`),
+ * reported when totals exist for an earlier day.
+ */
+function trackedFromTotals(db: Database.Database, firstDay: string | null, lastDay: string): string | null {
+  if (firstDay === null) return null;
+  const first = (
+    db.prepare(`SELECT MIN(day) AS d FROM daily_stats WHERE metric = 'sessions_by_source' AND dim != 'unknown' AND ${DAY_RE}`).get() as { d: string | null }
+  ).d;
+  if (first === null || first > lastDay) return null;
+  // Days before the first day with any totals are a gap, not untracked days: compare with the first day that has data.
+  const data = (db.prepare(`SELECT MIN(day) AS d FROM daily_stats WHERE metric = 'sessions' AND ${DAY_RE} AND day >= ?`).get(firstDay) as { d: string | null }).d;
+  return data !== null && first > data ? first : null;
+}
+
 export interface RawWindow {
   from: string;
   to: string;
@@ -87,14 +108,24 @@ export interface RawWindow {
 export function visitorsRaw(db: Database.Database, ctx: AdminCtx, range: RangeKey, win: RawWindow, filter: VisitFilter): VisitorsResponse {
   const { tz, paypalEnv } = ctx;
   const w = windowData(db, paypalEnv, win.from, win.to, filter);
-  const prev = win.prevFrom !== null && win.prevTo !== null ? windowData(db, paypalEnv, win.prevFrom, win.prevTo, filter) : null;
+  const prev = win.prevFrom !== null && win.prevTo !== null ? windowData(db, paypalEnv, win.prevFrom, win.prevTo, filter, { newVisitors: false, orders: false }) : null;
 
-  // One point per local day, each from its own window exactly as the roll-up writes it.
-  const starts = win.days.map(d => dayStartUtc(d, tz));
-  const byDay = win.days.map((day, i) => {
-    const d = windowData(db, paypalEnv, starts[i], starts[i + 1] ?? win.to, filter);
-    return { day, visitors: d.visitors.size, started: d.stages.get('started')!.size };
-  });
+  // One point per local day. Whether a session is a robot, and its source and device, do not depend on the window,
+  // so the day's figures are the full window's events bucketed by local day: the same numbers a window per day gives.
+  const dayVisitors = new Map<string, Set<string>>();
+  const dayStarted = new Map<string, Set<string>>();
+  const addTo = (m: Map<string, Set<string>>, day: string, id: string) => {
+    let s = m.get(day);
+    if (!s) m.set(day, (s = new Set()));
+    s.add(id);
+  };
+  for (const e of w.events) {
+    if (e.source !== 'client') continue;
+    const day = localDay(e.ts, tz);
+    if (e.visitor_id) addTo(dayVisitors, day, e.visitor_id);
+    if (e.code === 1101 && e.session_id) addTo(dayStarted, day, e.session_id);
+  }
+  const byDay = win.days.map(day => ({ day, visitors: dayVisitors.get(day)?.size ?? 0, started: dayStarted.get(day)?.size ?? 0 }));
 
   const visitors = w.visitors.size;
   const sessions = w.sessions.size;
@@ -145,6 +176,7 @@ export function visitorsRaw(db: Database.Database, ctx: AdminCtx, range: RangeKe
     fromRollup: false,
     partial: false,
     untrackedBefore: untrackedBefore(db, win.days[0] ?? null, win.days[win.days.length - 1] ?? ''),
+    visitorsPartial: false,
     visitors: visitorsDelta,
     sessions,
     newVisitors: w.newVisitors,
@@ -207,10 +239,16 @@ export function visitorsTotals(
     }
   }
   const visitors = sum(months.map(m => monthly.get(m) ?? 0));
-  const previous =
-    prevMonths === null
-      ? null
-      : sum((db.prepare(`SELECT value FROM daily_stats WHERE metric = 'visitors_month' AND ${MONTH_RE} AND day >= ? AND day < ?`).all(prevMonths.from, prevMonths.to) as { value: number }[]).map(r => r.value));
+  // The previous period's figure is shown only when every month of it has one.
+  let previous: number | null = null;
+  if (prevMonths !== null) {
+    const rows = db
+      .prepare(`SELECT value FROM daily_stats WHERE metric = 'visitors_month' AND ${MONTH_RE} AND day >= ? AND day < ?`)
+      .all(prevMonths.from, prevMonths.to) as { value: number }[];
+    let expected = 0;
+    for (let m = prevMonths.from; m < prevMonths.to; m = nextMonthOf(m)) expected += 1;
+    previous = rows.length === expected ? sum(rows.map(r => r.value)) : null;
+  }
 
   const get = (metric: string, dim = '') => totals.get(key(metric, dim)) ?? 0;
   const sessions = get('sessions');
@@ -226,7 +264,8 @@ export function visitorsTotals(
     range,
     fromRollup: true,
     partial: days.some(d => !have.has(d)),
-    untrackedBefore: untrackedBefore(db, firstDay, lastDay),
+    untrackedBefore: trackedFromTotals(db, firstDay, lastDay),
+    visitorsPartial: months.some(m => !monthly.has(m)),
     visitors: { value: visitors, previous },
     sessions,
     newVisitors,

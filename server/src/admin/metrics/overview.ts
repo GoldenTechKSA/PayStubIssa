@@ -28,8 +28,8 @@ export function visitorsOfSessions(w: ReturnType<typeof windowData>, sessions: I
 function visitorFigures(db: Database.Database, ctx: AdminCtx, range: RangeKey) {
   if (!VISITOR_RANGES.includes(range)) return { visitors: null, funnel: null, buyers: 0, visitorCount: 0, buyersBySource: null };
   const b = rangeBounds(range, ctx.now(), ctx.tz);
-  const w = windowData(db, ctx.paypalEnv, b.from!, b.to);
-  const prev = b.prevFrom === null || b.prevTo === null ? null : windowData(db, ctx.paypalEnv, b.prevFrom, b.prevTo);
+  const w = windowData(db, ctx.paypalEnv, b.from!, b.to, {}, { newVisitors: false });
+  const prev = b.prevFrom === null || b.prevTo === null ? null : windowData(db, ctx.paypalEnv, b.prevFrom, b.prevTo, {}, { newVisitors: false, orders: false });
   const visitorCount = w.visitors.size;
   const buyers = visitorsOfSessions(w, w.paidBySession.keys()).size;
   const visitors: Delta = { value: visitorCount, previous: prev ? prev.visitors.size : null };
