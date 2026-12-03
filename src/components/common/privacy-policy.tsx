@@ -249,7 +249,8 @@ const PrivacyPolicy = () => (
       States that is operated for us by our hosting provider. Like any web server, it writes ordinary access
       logs — IP address, time, requested page, browser type — which are used to keep the site running and
       secure. These logs relate to page and payment requests. They do not contain your pay stub data, because
-      your pay stub data is never sent to the server.
+      your pay stub data is never sent to the server. We also measure how long the server takes to answer each
+      kind of request, as totals per minute and per hour that contain no address and no identifier.
     </p>
 
     <h4>8. Third-Party Links</h4>

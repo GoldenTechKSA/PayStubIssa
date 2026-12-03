@@ -44,6 +44,7 @@ Other scripts: `npm test` (vitest, no network), `npm run typecheck`, `npm run bu
 | GET | `/api/admin/auth/session` | Is the admin session live (`401` when not) |
 | GET | `/api/admin/visitors?range=&device=&source=` | Visitors, sources, devices, landing pages. `range` is `today`, `7d`, `30d`, `90d`, `12m` or `all` (default `30d`); `device` (`phone`, `tablet`, `desktop`, `unknown`) and `source` (`[a-z0-9:._-]`, up to 64, as sources are stored) need a range of 90 days or less (`400 FILTER_NEEDS_RAW` otherwise, `400 BAD_FILTER` for a bad value); a range of 90 days or less whose window holds more than `RAW_EVENT_LIMIT` (250,000) events answers `400 RANGE_TOO_LARGE` (`12m` and `all` read the daily totals and are never refused) |
 | GET | `/api/admin/funnel?range=&device=&source=&compare=1` | Funnel stages from visit to download; `range` is `7d`, `30d` or `90d` only, default `30d` (`400 BAD_RANGE`); `compare=1` adds the previous period (left null when that period holds more than `RAW_EVENT_LIMIT` events); `400 RANGE_TOO_LARGE` when the range itself does. The Overview never refuses on size: its `visitors`, `funnel` and `buyersBySource` come back null with `tooManyVisits: true` |
+| GET | `/api/admin/operations?range=` | Operations: API request counts, error rate and p50/p95 answer times, restarts, checkout and PayPal health, page-load percentiles, top errors, storage, latest webhook events and sign-in log rows. `range` is `24h`, `7d` or `30d` (default `24h`; anything else answers `400 BAD_RANGE`). Above `RAW_EVENT_LIMIT` events in the window the page-load figures and top errors come back withheld (`tooMany` flags), never as an error |
 | GET | `/api/admin/overview`, `/sales`, `/orders`, `/orders/:id`, `/orders.csv` | Read-only sales and orders views (session required). Order search text goes only in the `X-Admin-Search` header (URI-encoded) on `/orders`; a `q` query parameter answers `400 BAD_SEARCH`, so buyer emails never reach URLs, history or access logs |
 
 Errors are JSON: `{ error: { code, message, details? } }`. Codes the client acts on:
@@ -178,6 +179,27 @@ telemetry described next. Two more tables serve the admin dashboard's traffic pa
   The Visitors page calls a long range `partial` only for a missing day from the first day with totals
   through yesterday. An order page's "Came from" uses the session of the order's earliest `[2102]`,
   as the roll-up does.
+
+Three more tables serve the Operations page (migrations 8 and 9). None holds an IP address, a path
+parameter, a query string or an id:
+
+- `api_request_stats(minute, route, status_class, count, sum_ms, max_ms, buckets_json)`: request timing per
+  UTC minute (`2026-12-03T07:45Z`), route pattern and status class (`2xx`..`5xx`). `route` is an allow-listed
+  mount plus the route's definition (`/api/payments/orders/:id/capture`), or `unmatched`; `/api/admin/*` and
+  `/api/health` are not measured. `buckets_json` is ten counts for answers up to 10, 25, 50, 100, 250, 500,
+  1000, 2500 and 5000 ms and slower. Flushed once a minute; kept 30 days.
+- `api_request_hourly(hour, route, status_class, count, sum_ms, max_ms, b0..b9)`: the same sums per whole hour,
+  built from the minute rows once an hour has been over for five minutes; kept 30 days.
+- `process_starts(at)`: one row per API boot; `job_runs(id, job, at, detail)`: one row per run of `rollup`
+  (only when it wrote days), `telemetry_prune`, `orders_prune` or `request_stats_prune`. Both kept 90 days.
+
+The roll-up's intake counters (`telemetry_batches_rejected`, `telemetry_scrubbed`, `dim` empty) are counts in
+`daily_stats`, added by the minute flush; the roll-up's rewrite of a day leaves them alone.
+
+```bash
+node scripts/query.js --sql "SELECT route, SUM(count) AS requests FROM api_request_stats GROUP BY route ORDER BY requests DESC"
+node scripts/query.js --sql "SELECT * FROM process_starts ORDER BY at DESC LIMIT 5"
+```
 
 Telemetry props are scrubbed for email addresses, SSN/EIN shapes and long digit runs; the three
 campaign tags of `[1006]` (`utmSource`, `utmMedium`, `utmCampaign`), when inside their character set,
