@@ -168,6 +168,23 @@ describe('rollupDay', () => {
     expect([...s.keys()].some(k => k.includes('jsmith'))).toBe(false);
   });
 
+  it('keeps direct and unknown named however few sessions they have, but still folds a rare campaign', () => {
+    const { db, rollup } = setup();
+    seedVisit(db, { sessionId: 'd1', source: 'direct' });
+    ev(db, 1002, 'd1', 'vd1', { path: '/' });
+    ev(db, 1002, 'u1', 'vu1', { path: '/' });
+    for (const sid of ['k1', 'k2']) {
+      seedVisit(db, { sessionId: sid, source: 'campaign:spring' });
+      ev(db, 1002, sid, `v${sid}`, { path: '/' });
+    }
+    rollup.rollupDay(DAY);
+    const s = stats(db);
+    expect(s.get('sessions_by_source|direct')).toBe(1);
+    expect(s.get('sessions_by_source|unknown')).toBe(1);
+    expect(s.get('sessions_by_source|other')).toBe(2);
+    expect(s.has('sessions_by_source|campaign:spring')).toBe(false);
+  });
+
   it('counts an order once even when a replayed capture logs another 2102 on a later day', () => {
     const { db, rollup } = setup();
     const order = seedOrder(db, { id: 'ONCE', captured_at: AT });

@@ -24,6 +24,8 @@ const SITE_CODE_RE = /^\d{4}$/;
 const MAX_SOURCES = 50;
 /** A source seen in fewer sessions than this on a day is written as `other`: a rare tag could name one person. */
 export const MIN_SOURCE_SESSIONS = 3;
+/** Fixed labels that name nobody and are never folded. */
+const OPEN_SOURCES: readonly string[] = ['direct', 'unknown'];
 /** admin_state key: the largest event ts a prune has deleted. Days starting at or before it are partly gone. */
 export const PRUNED_THROUGH_KEY = 'telemetry_pruned_through';
 const MIN_GAP_MS = 60 * 60 * 1000;
@@ -305,8 +307,8 @@ export class RollupService {
       if ((pagesBySession.get(s) ?? 0) <= 1 && !enteredWizard.has(s)) onePage += 1;
     }
 
-    // A source with few sessions that day could name one person: it joins `other` in every by-source metric.
-    const named = new Set([...sessionsBySource].filter(([, n]) => n >= MIN_SOURCE_SESSIONS).map(([k]) => k));
+    // A source with few sessions that day could name one person: it joins `other` in every by-source metric (except the fixed labels direct and unknown).
+    const named = new Set([...sessionsBySource].filter(([k, n]) => n >= MIN_SOURCE_SESSIONS || OPEN_SOURCES.includes(k)).map(([k]) => k));
     const fold = (c: Counter): Counter => {
       const out: Counter = new Map();
       for (const [k, v] of c) bump(out, named.has(k) ? k : 'other', v);
