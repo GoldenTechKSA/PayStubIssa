@@ -12,8 +12,7 @@ const LEVELS: Record<AttentionLevel, { word: string; color: string }> = {
 function targetOf(item: AttentionItem): string | null {
   if (!item.link) return null;
   if (item.link.orderId) return `/admin/orders/${encodeURIComponent(item.link.orderId)}`;
-  // Only these sections have a page in this stage; others (operations) stay plain text.
-  return item.link.section === 'orders' || item.link.section === 'sales' ? `/admin/${item.link.section}` : null;
+  return `/admin/${item.link.section}`;
 }
 
 /** What needs the operator's eye, worst first. The level is always a word beside its dot. */

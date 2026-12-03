@@ -200,11 +200,10 @@ describe('Overview page', () => {
     expect(rows[3]).toEqual(['Nov 3', formatCents(2000), '—']);
   });
 
-  it('shows an item for a section without a page as plain text', async () => {
+  it('links an item of the operations section to the Operations page', async () => {
     serve({ ...FIXTURE, attention: [{ level: 'warning', key: 'o', text: 'Ops thing', link: { section: 'operations' } }] });
     renderAt('/admin');
-    expect(await screen.findByText('Ops thing')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Ops thing' })).toBeNull();
+    expect((await screen.findByRole('link', { name: 'Ops thing' })).getAttribute('href')).toBe('/admin/operations');
   });
 
   it('shows an inline error with Try again when the fetch fails', async () => {

@@ -44,7 +44,7 @@ export function axisTicks(max: number, emptyMax: number): number[] {
  * hidden table gives screen readers every point (weekly sums are not made: long ranges list the
  * most recent 92 days).
  */
-export function TrendChart({ series, format, height = 220, width, emptyMax = 10000 }: {
+export function TrendChart({ series, format, height = 220, width, emptyMax = 10000, labelOf, unit = 'day' }: {
   series: TrendSeries[];
   format(v: number): string;
   height?: number;
@@ -52,6 +52,10 @@ export function TrendChart({ series, format, height = 220, width, emptyMax = 100
   width?: number;
   /** Top of the axis while every value is zero. */
   emptyMax?: number;
+  /** Text for a point's key on the axis and in the table; leave out for 'YYYY-MM-DD' days (an hourly chart passes its own). */
+  labelOf?(key: string): string;
+  /** What one point is, for the screen-reader table. */
+  unit?: 'day' | 'hour';
 }) {
   const theme = useTheme();
   const main = series[0];
@@ -62,10 +66,10 @@ export function TrendChart({ series, format, height = 220, width, emptyMax = 100
   const ticks = axisTicks(finite.length ? Math.max(...finite) : 0, emptyMax);
   // The year is named only when the days span more than one, so a label is never ambiguous.
   const withYear = new Set(main.points.map(p => p.day.slice(0, 4))).size > 1;
-  const label = (day: string) => dayLabel(day, withYear);
+  const label = (day: string) => (labelOf ? labelOf(day) : dayLabel(day, withYear));
   const tickEvery = Math.max(1, Math.ceil(n / 6));
   const total = main.points.reduce((a, p) => a + (p.value ?? 0), 0);
-  const summary = `${main.label}, ${dayLabel(main.points[0].day)} to ${dayLabel(main.points[n - 1].day)}, total ${format(total)}`;
+  const summary = `${main.label}, ${label(main.points[0].day)} to ${label(main.points[n - 1].day)}, total ${format(total)}`;
   const tableRows = main.points.slice(-MAX_TABLE_ROWS);
   const offset = n - tableRows.length;
   const cell = (s: TrendSeries, i: number) => {
@@ -103,11 +107,11 @@ export function TrendChart({ series, format, height = 220, width, emptyMax = 100
       </Box>
       <Box
         component="table"
-        aria-label={`${main.label} by day`}
+        aria-label={`${main.label} by ${unit}`}
         sx={{ position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}
       >
         <thead>
-          <tr><th>Day</th>{series.map(s => <th key={s.label}>{s.label}</th>)}</tr>
+          <tr><th>{unit === 'hour' ? 'Hour' : 'Day'}</th>{series.map(s => <th key={s.label}>{s.label}</th>)}</tr>
         </thead>
         <tbody>
           {tableRows.map((p, i) => (
