@@ -18,7 +18,7 @@ const itemSx = { px: 1.5, py: 1, borderRadius: 1, whiteSpace: 'nowrap', textDeco
 
 /** Left navigation on wide screens; the same nav becomes a scrolling top bar under `md`. */
 export function AdminShell({ children }: { children: React.ReactNode }) {
-  const { env, logout } = useAdminAuth();
+  const { env, logout, logoutError } = useAdminAuth();
   return (
     <Box sx={{ minHeight: '100vh', display: 'flex', flexDirection: { xs: 'column', md: 'row' }, bgcolor: 'background.default' }}>
       <Box
@@ -50,6 +50,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         ))}
         <Box sx={{ flexGrow: 1 }} />
         {env && <Chip size="small" label={env === 'live' ? 'Live' : 'Sandbox'} color={env === 'live' ? 'success' : 'warning'} />}
+        {logoutError && <Typography variant="caption" role="alert" color="error">{logoutError}</Typography>}
         <Button size="small" onClick={() => { void logout(); }}>Sign out</Button>
       </Box>
       <Box component="main" sx={{ flexGrow: 1, p: { xs: 2, md: 4 }, minWidth: 0 }}>{children}</Box>

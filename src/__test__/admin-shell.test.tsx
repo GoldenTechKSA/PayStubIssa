@@ -9,6 +9,9 @@ import App from '../components/app';
 import { adminApi } from '../components/admin/admin-api';
 import { OPTOUT_KEY } from '../utils/telemetry-optout';
 import { formatCents } from '../components/admin/format';
+import { isAdminPath } from '../constants/page-meta';
+import { TelemetryService } from '../services/telemetry-service';
+import { T } from '../telemetry/codes';
 import { StatTile } from '../components/admin/stat-tile';
 import { StatusLabel } from '../components/admin/status-label';
 import { BarTable } from '../components/admin/bar-table';
@@ -113,7 +116,39 @@ describe('admin area', () => {
   });
 });
 
+describe('admin path boundary and sign-out', () => {
+  it('/administrator is a public path: header, footer and telemetry stay', async () => {
+    routes['/api/payments/config'] = { status: 404, type: JSON_T, body: {} };
+    renderAt('/administrator');
+    expect(await screen.findByText('Page not found')).toBeTruthy();
+    expect(screen.queryByRole('banner')).not.toBeNull();
+    expect(screen.queryByRole('contentinfo')).not.toBeNull();
+    expect(isAdminPath('/administrator')).toBe(false);
+    expect(isAdminPath('/Admin/sales')).toBe(true);
+    window.history.pushState({}, '', '/administrator');
+    const svc = new TelemetryService({ fetch: jest.fn() as any, setInterval: (() => 1) as any, clearInterval: (() => {}) as any, echo: () => {} });
+    svc.start({ enabled: true });
+    svc.emit(T.APP_LOADED);
+    expect(svc.queueLength()).toBe(1);
+    window.history.pushState({}, '', '/');
+  });
+
+  it('keeps the signed-in screen and says so when sign-out fails', async () => {
+    routes['/api/admin/auth/session'] = { status: 200, type: JSON_T, body: SESSION };
+    routes['/api/admin/auth/logout'] = { status: 500, type: JSON_T, body: { error: { code: 'ADMIN_ERROR', message: 'x' } } };
+    renderAt('/admin');
+    await userEvent.click(await screen.findByText('Sign out'));
+    expect(await screen.findByText('Sign-out failed. Try again.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Overview' })).toBeTruthy();
+  });
+});
+
 describe('shared admin components', () => {
+  it('StatTile shows just New when there is no earlier figure to compare', () => {
+    render(<StatTile label="Orders" value="3" delta={{ value: 3, previous: 0 }} />);
+    expect(screen.getByText('New')).toBeTruthy();
+  });
+
   it('StatTile shows label, value, a worded delta and a hint', () => {
     render(<StatTile label="Revenue" value={formatCents(5000)} delta={{ value: 110, previous: 100 }} hint="since Monday" />);
     expect(screen.getByText('Revenue')).toBeTruthy();

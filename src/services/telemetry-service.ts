@@ -1,4 +1,5 @@
 import { T, formatLine, type SiteCode } from '../telemetry/codes';
+import { isAdminPath } from '../constants/page-meta';
 import { isOptedOut } from '../utils/telemetry-optout';
 import type { Props, TelemetryConfig, TelemetryEvent, TelemetryIds } from '../types/telemetry';
 
@@ -130,7 +131,7 @@ export class TelemetryService {
   emit(site: SiteCode, props?: Props): void {
     if (!this.config.enabled) return;
     // The operator's own browser and the admin pages stay out of the site's analytics.
-    if (isOptedOut() || window.location.pathname.toLowerCase().startsWith('/admin')) return;
+    if (isOptedOut() || isAdminPath(window.location.pathname)) return;
     try {
       const clean = props ? this.truncate(props) : undefined;
       const event: TelemetryEvent = { code: site.code, name: site.name, level: site.level, ts: this.now() };

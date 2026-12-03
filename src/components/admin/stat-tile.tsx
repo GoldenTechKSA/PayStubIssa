@@ -22,7 +22,7 @@ export function StatTile({ label, value, delta, hint }: StatTileProps) {
           variant="body2"
           sx={{ color: d.direction === 'up' ? 'success.dark' : d.direction === 'down' ? 'error.main' : 'text.secondary' }}
         >
-          {d.text} {word} vs previous period
+          {d.text === 'New' ? 'New' : `${d.text} ${word} vs previous period`}
         </Typography>
       )}
       {hint && <Typography variant="caption" color="text.secondary">{hint}</Typography>}

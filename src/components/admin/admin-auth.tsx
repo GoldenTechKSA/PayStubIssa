@@ -10,6 +10,8 @@ interface AdminAuth {
   tz?: string;
   login(password: string, code: string): Promise<void>;
   logout(): Promise<void>;
+  /** Set when the last sign-out request failed (the session is still live). */
+  logoutError: string;
   onUnauthorized(): void;
 }
 
@@ -49,13 +51,20 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     apply(await adminApi.session());
   }, [apply]);
 
+  const [logoutError, setLogoutError] = useState('');
   const logout = useCallback(async () => {
-    try { await adminApi.logout(); } finally { setStatus('signedOut'); }
+    setLogoutError('');
+    try {
+      await adminApi.logout();
+      setStatus('signedOut');
+    } catch {
+      setLogoutError('Sign-out failed. Try again.');
+    }
   }, []);
 
   const value = useMemo(
-    () => ({ status, ...info, login, logout, onUnauthorized }),
-    [status, info, login, logout, onUnauthorized],
+    () => ({ status, ...info, login, logout, logoutError, onUnauthorized }),
+    [status, info, login, logout, logoutError, onUnauthorized],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, Paper, TextField, Typography } from '@mui/material';
 import { AdminApiError } from './admin-api';
 import { useAdminAuth } from './admin-auth';
@@ -18,6 +18,8 @@ export function SignInForm() {
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
 
   const submit = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -27,7 +29,8 @@ export function SignInForm() {
       await login(password, code);
     } catch (e) {
       setError(messageFor(e));
-      setBusy(false);
+    } finally {
+      if (alive.current) setBusy(false);
     }
   };
 

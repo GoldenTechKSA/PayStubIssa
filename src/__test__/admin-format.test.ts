@@ -25,6 +25,6 @@ describe('admin formatting', () => {
   it('formats a moment in the given time zone', () => {
     const text = formatWhen('2026-12-02T08:30:00Z', 'America/Los_Angeles');
     expect(text).toContain('Dec 2, 2026');
-    expect(text).toContain('12:30');
+    expect(text).toMatch(/12:30\s?AM/);
   });
 });

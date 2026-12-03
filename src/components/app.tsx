@@ -17,6 +17,7 @@ import { PriceProvider } from "../contexts/price-context";
 import TelemetryErrorBoundary from "./common/telemetry-error-boundary";
 import { RouteTelemetry } from "./common/route-telemetry";
 import { RouteMeta } from "./common/route-meta";
+import { isAdminPath } from "../constants/page-meta";
 import PaystubWizard from "./wizard/PaystubWizard";
 
 // The admin dashboard is its own bundle: visitors to the public site never download it.
@@ -42,7 +43,7 @@ const TELEMETRY_CONFIG: Partial<TelemetryConfig> = {
 };
 
 const App: React.FC = () => {
-  const isAdmin = useLocation().pathname.toLowerCase().startsWith("/admin");
+  const isAdmin = isAdminPath(useLocation().pathname);
   return (
     <TelemetryProvider config={TELEMETRY_CONFIG}>
       <RouteTelemetry />
