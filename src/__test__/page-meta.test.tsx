@@ -8,7 +8,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route, Link } from 'react-router-dom';
 import { RouteMeta } from '../components/common/route-meta';
-import { NOT_FOUND_META, PAGE_META, pageMetaFor, SITE_ORIGIN } from '../constants/page-meta';
+import { NOT_FOUND_META, PAGE_META, PRIVATE_ROUTES, pageMetaFor, SITE_ORIGIN } from '../constants/page-meta';
 
 const root = path.resolve(__dirname, '..', '..');
 const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
@@ -23,7 +23,7 @@ describe('page titles and descriptions', () => {
   it('cover exactly the routes of the app and the addresses in the sitemap', () => {
     const routes = Array.from(read('src/components/app.tsx').matchAll(/<Route\s+path="([^"]+)"/g))
       .map(m => m[1])
-      .filter(p => p !== '*');
+      .filter(p => p !== '*' && !PRIVATE_ROUTES.includes(p));
     const sitemap = Array.from(read('public/sitemap.xml').matchAll(/<loc>([^<]+)<\/loc>/g))
       .map(m => m[1].slice(SITE_ORIGIN.length));
     expect(Object.keys(PAGE_META).sort()).toEqual(routes.sort());
@@ -55,6 +55,16 @@ describe('page titles and descriptions', () => {
     expect(pageMetaFor('/faqpage/').canonicalPath).toBe('/FAQPage');
     expect(pageMetaFor('/').canonicalPath).toBe('/');
     expect(pageMetaFor('/nope')).toEqual({ meta: NOT_FOUND_META, canonicalPath: null });
+  });
+});
+
+describe('admin pages', () => {
+  it('are titled Admin, have no canonical address and are noindex', () => {
+    const { meta, canonicalPath } = pageMetaFor('/admin/orders');
+    expect(meta.title.startsWith('Admin')).toBe(true);
+    expect(canonicalPath).toBeNull();
+    expect(pageMetaFor('/admin').canonicalPath).toBeNull();
+    expect(pageMetaFor('/administrator')).toEqual({ meta: NOT_FOUND_META, canonicalPath: null });
   });
 });
 
@@ -109,5 +119,15 @@ describe('<RouteMeta>', () => {
     expect(head('link[rel="canonical"]')?.getAttribute('href')).toBe(`${SITE_ORIGIN}/terms`);
     // eslint-disable-next-line testing-library/no-node-access
     expect(document.head.querySelectorAll('meta[name="description"]')).toHaveLength(1);
+  });
+});
+
+// After the suite above: <RouteMeta> remembers the description it first found in <head>.
+describe('<RouteMeta> on an admin page', () => {
+  it('sets noindex and an Admin title at /admin/orders', () => {
+    render(<MemoryRouter initialEntries={['/admin/orders']}><RouteMeta /></MemoryRouter>);
+    expect(document.title.startsWith('Admin')).toBe(true);
+    expect(content('meta[name="robots"]')).toBe('noindex');
+    expect(head('link[rel="canonical"]')).toBeNull();
   });
 });

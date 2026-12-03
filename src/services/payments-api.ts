@@ -10,6 +10,7 @@
  */
 
 import { telemetry } from './telemetry-service';
+import { isOptedOut } from 'utils/telemetry-optout';
 import type { PaidSnapshot } from 'utils/paid-lock';
 
 export type ItemType = 'paystub';
@@ -120,8 +121,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
         Accept: 'application/json',
         'Content-Type': 'application/json',
         // Lets the server file its payment milestones under this browser's telemetry session.
-        'X-Telemetry-Session': telemetry.ids().sessionId,
-        'X-Telemetry-Visitor': telemetry.ids().visitorId,
+        ...(isOptedOut() ? {} : {
+          'X-Telemetry-Session': telemetry.ids().sessionId,
+          'X-Telemetry-Visitor': telemetry.ids().visitorId,
+        }),
         ...(init.headers || {}),
       },
     });

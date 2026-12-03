@@ -1,4 +1,5 @@
 import { T, formatLine, type SiteCode } from '../telemetry/codes';
+import { isOptedOut } from '../utils/telemetry-optout';
 import type { Props, TelemetryConfig, TelemetryEvent, TelemetryIds } from '../types/telemetry';
 
 export const VISITOR_KEY = 'paystubissa.telemetry.visitor';
@@ -128,6 +129,8 @@ export class TelemetryService {
   /** Queue one event. Never throws; a no-op when telemetry is disabled. */
   emit(site: SiteCode, props?: Props): void {
     if (!this.config.enabled) return;
+    // The operator's own browser and the admin pages stay out of the site's analytics.
+    if (isOptedOut() || window.location.pathname.toLowerCase().startsWith('/admin')) return;
     try {
       const clean = props ? this.truncate(props) : undefined;
       const event: TelemetryEvent = { code: site.code, name: site.name, level: site.level, ts: this.now() };
