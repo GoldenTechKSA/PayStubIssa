@@ -7,10 +7,10 @@ const LINKS = [
   { to: '/admin', label: 'Overview', end: true },
   { to: '/admin/sales', label: 'Sales', end: false },
   { to: '/admin/visitors', label: 'Visitors', end: false },
+  { to: '/admin/funnel', label: 'Funnel', end: false },
   { to: '/admin/orders', label: 'Orders', end: false },
 ];
 const SOON = [
-  { label: 'Funnel', note: 'Coming in stage 2' },
   { label: 'Operations', note: 'Coming in stage 3' },
 ];
 

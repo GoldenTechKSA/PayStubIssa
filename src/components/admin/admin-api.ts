@@ -1,5 +1,5 @@
 import type {
-  Device, OrderDetailResponse, OrdersListResponse, OverviewResponse, RangeKey, SalesResponse, VisitorsResponse,
+  Device, FunnelResponse, OrderDetailResponse, OrdersListResponse, OverviewResponse, RangeKey, SalesResponse, VisitorsResponse,
 } from './api-types';
 
 export class AdminApiError extends Error {
@@ -65,6 +65,11 @@ export const adminApi = {
     if (f.device) p.set('device', f.device);
     if (f.source) p.set('source', f.source);
     return request<VisitorsResponse>(`/visitors?${p.toString()}`);
+  },
+  funnel: (range: RangeKey, f: { compare?: boolean } = {}) => {
+    const p = new URLSearchParams({ range });
+    if (f.compare) p.set('compare', '1');
+    return request<FunnelResponse>(`/funnel?${p.toString()}`);
   },
   orders: (q: { filter: string; q?: string; cursor?: string }) => {
     const p = new URLSearchParams({ filter: q.filter });

@@ -201,3 +201,25 @@ export interface VisitorsResponse {
   /** The app's pages ('other' for any path it does not know), most views first. `exits` = sessions whose last page view it was; null from totals. */
   pages: { path: string; views: number; landings: number; exits: number | null }[];
 }
+
+/** The eleven funnel stages, in order; step1 to step5 are wizard steps 1 to 5 completed. */
+export type FunnelStage = 'visited' | 'started' | 'step1' | 'step2' | 'step3' | 'step4' | 'step5' | 'agreed' | 'paypal' | 'paid' | 'downloaded';
+
+export interface FunnelResponse {
+  range: '7d' | '30d' | '90d';
+  stages: { stage: FunnelStage; sessions: number; /** null unless compare was asked for. */ previous: number | null }[];
+  /** The consecutive pair of stages that lost the largest share of the sessions before it, leaving out visited to started; null with no loss. */
+  biggestLoss: { from: FunnelStage; to: FunnelStage; lost: number; of: number } | null;
+  /** Median time from a buyer's first wizard entry to the payment; null with no buyer. */
+  medianSecondsToPay: number | null;
+  /** The wizard step (0-based, as the app reports it) with the longest median time from being shown to being completed; null with no data. */
+  slowestStep: { step: number; medianSeconds: number } | null;
+  /** Buyers whose wizard opened with a restored draft, out of all buyers. */
+  draftResumedBuyers: { count: number; of: number };
+  /** Sessions that had each checkout event. */
+  checkout: { cancelled: number; failed: number; couponApplied: number; couponRejected: number; paidNotDownloaded: number; opened: number };
+  /** One row for each wizard step 0 to 5: sessions whose last exit was there, and sessions that pressed Back there. */
+  exits: { step: number; left: number; wentBack: number }[];
+  /** Bundle buttons and offer cards. clicks = clicks; buyers = clicking sessions that paid; averageOrderCents = their orders' average, null with no buyer. */
+  offers: { key: string; label: string; clicks: number; buyers: number; averageOrderCents: number | null }[];
+}
