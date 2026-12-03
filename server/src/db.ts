@@ -153,6 +153,22 @@ const MIGRATIONS: string[] = [
   // without these it scans the whole table for each day.
   `CREATE INDEX IF NOT EXISTS telemetry_events_ts ON telemetry_events (ts);
    CREATE INDEX IF NOT EXISTS telemetry_events_visitor ON telemetry_events (visitor_id, ts);`,
+
+  // 8 - operations: request timing per minute, route pattern and status class (counts and durations only: no IP, no path
+  // parameter, no query string), one row per process start, and one row per prune or roll-up run.
+  `CREATE TABLE api_request_stats (
+     minute       TEXT NOT NULL,
+     route        TEXT NOT NULL,
+     status_class TEXT NOT NULL,
+     count        INTEGER NOT NULL,
+     sum_ms       REAL NOT NULL,
+     max_ms       REAL NOT NULL,
+     buckets_json TEXT NOT NULL,
+     PRIMARY KEY (minute, route, status_class)
+   );
+   CREATE TABLE process_starts (at TEXT PRIMARY KEY);
+   CREATE TABLE job_runs (id INTEGER PRIMARY KEY, job TEXT NOT NULL, at TEXT NOT NULL, detail TEXT);
+   CREATE INDEX job_runs_job ON job_runs (job, at);`,
 ];
 
 /** Open (creating if needed) the SQLite file and bring the schema up to date. */
