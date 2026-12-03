@@ -14,6 +14,7 @@ import { TrendChart, TrendSeries } from './trend-chart';
 
 const RANGES: RangeKey[] = ['today', '7d', '30d', '90d', '12m', 'all'];
 const KEPT = 'Visitor data is kept for 90 days.';
+const TOO_MANY = 'Too many visits in this range to count live.';
 const STAGES: Record<string, string> = {
   visited: 'Visited', started: 'Started a stub', review: 'Reached review', paypal: 'Opened PayPal', paid: 'Paid',
 };
@@ -55,6 +56,8 @@ export default function OverviewPage() {
 }
 
 function OverviewBody({ data, tz }: { data: OverviewResponse; tz: string }) {
+  // Over the raw-event limit the visitor parts come back null: a dash, and one caption saying why.
+  const tooMany = data.tooManyVisits === true;
   const days = data.revenueByDay;
   const hasPrevious = days.some(d => d.previous !== null);
   const series: TrendSeries[] = [{ label: 'Revenue', points: days.map(d => ({ day: d.day, value: d.value })) }];
@@ -72,12 +75,13 @@ function OverviewBody({ data, tz }: { data: OverviewResponse; tz: string }) {
         <StatTile label="Paid orders" value={data.paidOrders.value} delta={data.paidOrders} />
         <StatTile
           label="Visitors" value={data.visitors ? data.visitors.value : '—'}
-          delta={data.visitors ?? undefined} hint={data.visitors ? undefined : KEPT}
+          delta={data.visitors ?? undefined} hint={data.visitors || tooMany ? undefined : KEPT}
         />
         <StatTile label="Conversion" value={formatRate(data.conversion.buyers, data.conversion.visitors)} />
         <StatTile label="Average order" value={formatCents(data.averageOrderCents)} />
         <StatTile label="Stubs per order" value={data.stubsPerOrder === null ? '—' : data.stubsPerOrder.toFixed(1)} />
       </Box>
+      {tooMany && <Typography variant="body2" color="text.secondary">{TOO_MANY}</Typography>}
       <Paper variant="outlined" sx={{ p: 2 }}>
         <Typography variant="h6" component="h2" sx={{ mb: 1 }}>Revenue by day</Typography>
         <TrendChart series={series} format={formatCents} />
@@ -87,7 +91,7 @@ function OverviewBody({ data, tz }: { data: OverviewResponse; tz: string }) {
           <Typography variant="h6" component="h2" sx={{ mb: 1 }}>Funnel</Typography>
           {data.funnel
             ? <BarTable rows={data.funnel.map(f => ({ name: STAGES[f.stage] ?? f.stage, count: f.sessions }))} emptyText="No visits yet." />
-            : <Typography color="text.secondary">{KEPT}</Typography>}
+            : <Typography color="text.secondary">{tooMany ? '—' : KEPT}</Typography>}
         </Paper>
         <Paper variant="outlined" sx={{ p: 2 }}>
           <Typography variant="h6" component="h2" sx={{ mb: 1 }}>Latest orders</Typography>
@@ -112,13 +116,17 @@ function OverviewBody({ data, tz }: { data: OverviewResponse; tz: string }) {
           )}
         </Paper>
       </Box>
-      {data.buyersBySource && (
+      {(data.buyersBySource || tooMany) && (
         <Paper variant="outlined" sx={{ p: 2 }}>
           <Typography variant="h6" component="h2" sx={{ mb: 1 }}>Where buyers came from</Typography>
-          <BarTable
-            rows={data.buyersBySource.map(s => ({ name: s.label, count: s.buyers, secondary: formatCents(s.revenueCents) }))}
-            emptyText="No paid orders from tracked visits yet."
-          />
+          {data.buyersBySource ? (
+            <BarTable
+              rows={data.buyersBySource.map(s => ({ name: s.label, count: s.buyers, secondary: formatCents(s.revenueCents) }))}
+              emptyText="No paid orders from tracked visits yet."
+            />
+          ) : (
+            <Typography color="text.secondary">—</Typography>
+          )}
         </Paper>
       )}
     </>

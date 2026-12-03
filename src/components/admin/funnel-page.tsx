@@ -14,6 +14,7 @@ const RANGES: RangeKey[] = ['7d', '30d', '90d'];
 const DEFAULT_RANGE: RangeKey = '30d';
 const STEP_NAMES = ['Company', 'Employee', 'Pay period', 'Earnings', 'Template', 'Review'];
 const count = (n: number) => n.toLocaleString('en-US');
+const TOO_LARGE = 'This range holds too many visits to read live. Choose a shorter range.';
 const stepName = (step: number) => STEP_NAMES[step] ?? `Step ${step + 1}`;
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
@@ -56,7 +57,10 @@ export default function FunnelPage() {
     setData(null);
     adminApi.funnel(range, { compare }).then(
       d => { if (mine === generation.current) setData(d); },
-      e => { if (mine === generation.current) setError(e instanceof AdminApiError ? e.message : 'Could not load the funnel.'); },
+      e => {
+        if (mine !== generation.current) return;
+        setError(e instanceof AdminApiError ? (e.code === 'RANGE_TOO_LARGE' ? TOO_LARGE : e.message) : 'Could not load the funnel.');
+      },
     );
     return () => { generation.current += 1; };
   }, [range, compare, attempt]);

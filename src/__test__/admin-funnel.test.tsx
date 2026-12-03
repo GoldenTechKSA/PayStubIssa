@@ -198,6 +198,13 @@ describe('Funnel page', () => {
     expect(await screen.findByRole('list', { name: 'Funnel stages' })).toBeTruthy();
   });
 
+  it('explains a range too large to read live', async () => {
+    serve({ error: { code: 'RANGE_TOO_LARGE', message: 'server words' } }, 400);
+    renderAt('/admin/funnel?range=90d');
+    expect(await screen.findByText('This range holds too many visits to read live. Choose a shorter range.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
   it('keeps a newer answer when an older one resolves later', async () => {
     let releaseOld: (r: Reply) => void = () => {};
     let n = 0;

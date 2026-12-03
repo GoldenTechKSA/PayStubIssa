@@ -148,7 +148,7 @@ describe('Visitors page', () => {
     expect(screen.getByRole('combobox', { name: 'Device' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByRole('combobox', { name: 'Source' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.queryByText('Visits by hour')).toBeNull();
-    expect(screen.getByText('In long ranges, sources with fewer than 3 visits on a day are grouped under Other.')).toBeTruthy();
+    expect(screen.getByText('In long ranges, sources that fewer than 3 visitors came from on a day are grouped under Other.')).toBeTruthy();
   });
 
   it('clears a set filter, in the request and the URL, when the range changes to a long one', async () => {
@@ -203,6 +203,18 @@ describe('Visitors page', () => {
     serve();
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Left after one page')).toBeTruthy();
+  });
+
+  it('explains a range too large to read live, pointing to 12 months', async () => {
+    serve({ error: { code: 'RANGE_TOO_LARGE', message: 'server words' } }, 400);
+    renderAt('/admin/visitors?range=90d');
+    expect(await screen.findByText('This range holds too many visits to read live. Choose a shorter range, or 12 months, which reads the stored daily totals.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('ignores a source filter longer than 64 characters in the address', async () => {
+    await open(FIXTURE, `/admin/visitors?source=${'a'.repeat(65)}`);
+    expect(calls.filter(c => c.includes('/visitors')).every(c => !c.includes('source='))).toBe(true);
   });
 
   it('has a Visitors link in the navigation', async () => {

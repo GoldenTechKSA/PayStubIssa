@@ -20,7 +20,9 @@ const DEVICES: Array<{ value: Device; label: string }> = [
   { value: 'desktop', label: 'Desktop' },
   { value: 'unknown', label: 'Unknown' },
 ];
-const SOURCE_RE = /^[a-z0-9:._-]{1,80}$/;
+// 64 characters, as sources are stored (the server refuses a longer filter).
+const SOURCE_RE = /^[a-z0-9:._-]{1,64}$/;
+const TOO_LARGE = 'This range holds too many visits to read live. Choose a shorter range, or 12 months, which reads the stored daily totals.';
 const isRollup = (r: RangeKey) => r === '12m' || r === 'all';
 const count = (n: number) => n.toLocaleString('en-US');
 
@@ -56,7 +58,10 @@ export default function VisitorsPage() {
         setData(d);
         if (!device && !source && !d.fromRollup) setSourceOptions([...d.sources, ...d.campaigns]);
       },
-      e => { if (mine === generation.current) setError(e instanceof AdminApiError ? e.message : 'Could not load the visitors.'); },
+      e => {
+        if (mine !== generation.current) return;
+        setError(e instanceof AdminApiError ? (e.code === 'RANGE_TOO_LARGE' ? TOO_LARGE : e.message) : 'Could not load the visitors.');
+      },
     );
     return () => { generation.current += 1; };
   }, [range, device, source, attempt]);
@@ -222,7 +227,7 @@ function VisitorsBody({ data }: { data: VisitorsResponse }) {
         <SourceTable rows={data.sources} emptyText="No visits in this period." />
         {data.fromRollup && (
           <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 1 }}>
-            In long ranges, sources with fewer than 3 visits on a day are grouped under Other.
+            In long ranges, sources that fewer than 3 visitors came from on a day are grouped under Other.
           </Typography>
         )}
       </Card>
