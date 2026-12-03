@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BOT_UA_PATTERNS, deviceOf, isBotUa, sourceLabel, sourceOf } from '../src/admin/visit-classify';
+import { BOT_UA_EXCEPTIONS, BOT_UA_PATTERNS, deviceOf, isBotUa, sourceLabel, sourceOf } from '../src/admin/visit-classify';
 import { BOT_UA_PATTERNS as REEXPORTED } from '../src/admin/metrics/attention';
 
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
@@ -27,13 +27,18 @@ describe('isBotUa', () => {
     expect(isBotUa('Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)')).toBe(true);
     expect(isBotUa('SomethingBot/1.0')).toBe(true);
     expect(isBotUa('Mozilla/5.0 HeadlessChrome/120.0')).toBe(true);
+    expect(isBotUa('Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)')).toBe(true);
+    expect(isBotUa('Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1 (compatible; AdsBot-Google-Mobile; +http://www.google.com/mobile/adsbot.html)')).toBe(true);
+    expect(isBotUa('FooBot 1.0')).toBe(true);
     expect(isBotUa(CUBOT)).toBe(false);
+    expect(deviceOf(CUBOT)).toBe('phone');
     expect(isBotUa(WINDOWS)).toBe(false);
     expect(isBotUa(null)).toBe(false);
   });
   it('keeps the list lower-case substrings and re-exports it from attention', () => {
     expect(REEXPORTED).toBe(BOT_UA_PATTERNS);
-    expect(BOT_UA_PATTERNS).not.toContain('bot');
+    expect(BOT_UA_PATTERNS).toEqual(['bot', 'crawl', 'spider', 'headless', 'lighthouse', 'pingdom', 'uptime', 'monitor']);
+    expect(BOT_UA_EXCEPTIONS).toEqual(['cubot']);
     for (const p of BOT_UA_PATTERNS) expect(p).toBe(p.toLowerCase());
   });
 });
@@ -53,6 +58,14 @@ describe('sourceOf', () => {
     for (const h of ['old.reddit.com', 'out.reddit.com', 'reddit.com']) expect(sourceOf({ referrerHost: h })).toBe('reddit');
     for (const h of ['t.co', 'x.com', 'twitter.com']) expect(sourceOf({ referrerHost: h })).toBe('x');
     expect(sourceOf({ referrerHost: 'www.tiktok.com' })).toBe('tiktok');
+  });
+  it('does not match look-alike hosts', () => {
+    expect(sourceOf({ referrerHost: 'yahoo.evil.example' })).toBe('yahoo.evil.example');
+    expect(sourceOf({ referrerHost: 'yahoo.com.evil.example' })).toBe('yahoo.com.evil.example');
+    expect(sourceOf({ referrerHost: 'notgoogle.com' })).toBe('notgoogle.com');
+    expect(sourceOf({ referrerHost: 'google.com.evil.example' })).toBe('google.com.evil.example');
+    expect(sourceOf({ referrerHost: 'notfacebook.com' })).toBe('notfacebook.com');
+    expect(sourceOf({ referrerHost: 'search.yahoo.co.jp' })).toBe('yahoo');
   });
   it('falls back to direct, the bare host, or other', () => {
     expect(sourceOf({})).toBe('direct');

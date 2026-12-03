@@ -87,7 +87,14 @@ export class TelemetryService {
     );
     this.insertMany = deps.db.transaction((rows: InsertRow[], visits: VisitRow[]) => {
       for (const row of rows) this.insert.run(row);
-      for (const v of visits) this.insertVisit.run(v);
+      for (const v of visits) {
+        try {
+          this.insertVisit.run(v);
+        } catch {
+          // A visit row is an extra; the batch's events still go in. Session id only in the log.
+          console.warn(`[telemetry] could not store the visit row for ${v.session_id}`);
+        }
+      }
     });
   }
 

@@ -5,6 +5,7 @@ import { createApp } from '../src/app';
 import { openDatabase } from '../src/db';
 import type { AuditRow } from '../src/admin/auth-service';
 import { ATTENTION, BOT_UA_PATTERNS, attentionItems } from '../src/admin/metrics/attention';
+import { BOT_UA_EXCEPTIONS } from '../src/admin/visit-classify';
 import { overview } from '../src/admin/metrics/overview';
 import { salesSummary } from '../src/admin/metrics/sales';
 import type { AdminCtx } from '../src/routes/admin';
@@ -194,9 +195,8 @@ describe('attention rules', () => {
 
   it('exports the thresholds and bot patterns as the brief states', () => {
     expect(ATTENTION.disputeDays).toBe(30);
-    expect(BOT_UA_PATTERNS).toEqual(
-      ['bot/', 'bot;', ' bot ', 'googlebot', 'bingbot', '-bot', 'bot)', 'crawl', 'spider', 'headless', 'lighthouse', 'pingdom', 'uptime', 'monitor'],
-    );
+    expect(BOT_UA_PATTERNS).toEqual(['bot', 'crawl', 'spider', 'headless', 'lighthouse', 'pingdom', 'uptime', 'monitor']);
+    expect(BOT_UA_EXCEPTIONS).toEqual(['cubot']);
   });
 });
 
@@ -271,6 +271,25 @@ describe('overview', () => {
       { stage: 'paid', sessions: 1 },
     ]);
     expect(o.conversion).toEqual({ rate: 0.5, buyers: 1, visitors: 2 });
+  });
+
+  it('counts a Cubot phone as a visitor and drops other robots', () => {
+    const db = fresh();
+    const uas: Record<string, string> = {
+      cubot: 'Mozilla/5.0 (Linux; Android 13; CUBOT KINGKONG) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+      slack: 'Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)',
+      ads: 'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) Mobile/15E148 Safari/604.1 (compatible; AdsBot-Google-Mobile)',
+      foo: 'FooBot 1.0',
+      bing: 'Mozilla/5.0 (compatible; bingbot/2.0)',
+      google: 'Mozilla/5.0 (compatible; Googlebot/2.1)',
+    };
+    for (const [k, ua] of Object.entries(uas)) {
+      db.prepare(
+        `INSERT INTO telemetry_events (received_at, ts, source, visitor_id, session_id, code, name, level, user_agent)
+         VALUES (?, ?, 'client', ?, ?, 1001, 'E', 'info', ?)`,
+      ).run(ago(4 * HOUR), ago(4 * HOUR), `v_${k}`, `s_${k}`, ua);
+    }
+    expect(overview(db, ctx, '7d', extra).visitors!.value).toBe(1);
   });
 
   it('does not count a session whose only order is a correction as paid', () => {

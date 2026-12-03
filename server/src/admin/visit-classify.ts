@@ -2,30 +2,16 @@
 
 export type Device = 'phone' | 'tablet' | 'desktop' | 'unknown';
 
-/**
- * Lower-case substrings; a user agent holding one is a robot's. No bare "bot": it would
- * match the phone maker Cubot.
- */
-export const BOT_UA_PATTERNS: readonly string[] = [
-  'bot/',
-  'bot;',
-  ' bot ',
-  'googlebot',
-  'bingbot',
-  '-bot',
-  'bot)',
-  'crawl',
-  'spider',
-  'headless',
-  'lighthouse',
-  'pingdom',
-  'uptime',
-  'monitor',
-];
+/** Lower-case substrings; a user agent holding one is a robot's. */
+export const BOT_UA_PATTERNS: readonly string[] = ['bot', 'crawl', 'spider', 'headless', 'lighthouse', 'pingdom', 'uptime', 'monitor'];
+
+/** Lower-case substrings removed from the lower-cased user agent before the patterns are tested (the phone maker Cubot holds "bot"). */
+export const BOT_UA_EXCEPTIONS: readonly string[] = ['cubot'];
 
 export function isBotUa(userAgent: string | null | undefined): boolean {
   if (!userAgent) return false;
-  const ua = userAgent.toLowerCase();
+  let ua = userAgent.toLowerCase();
+  for (const x of BOT_UA_EXCEPTIONS) ua = ua.split(x).join('');
   return BOT_UA_PATTERNS.some(p => ua.includes(p));
 }
 
@@ -46,7 +32,7 @@ function familyOf(host: string): string | null {
   if (/(^|\.)google\.(co\.)?[a-z]{2,3}$/.test(host) || /(^|\.)google\.com(\.[a-z]{2})?$/.test(host)) return 'google';
   if (is(host, 'bing.com')) return 'bing';
   if (is(host, 'duckduckgo.com')) return 'duckduckgo';
-  if (/(^|\.)yahoo\.[a-z.]+$/.test(host)) return 'yahoo';
+  if (/(^|\.)yahoo\.(com|co\.[a-z]{2}|[a-z]{2,3})$/.test(host)) return 'yahoo';
   if (is(host, 'facebook.com') || is(host, 'fb.com')) return 'facebook';
   if (is(host, 'instagram.com')) return 'instagram';
   if (is(host, 'reddit.com')) return 'reddit';

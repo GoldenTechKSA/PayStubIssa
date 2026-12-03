@@ -3,19 +3,24 @@ import type { AdminCtx } from '../../routes/admin';
 import type { AuditRow } from '../auth-service';
 import { rangeBounds, type RangeKey } from '../time';
 import type { Delta, OverviewResponse } from '../types';
-import { BOT_UA_PATTERNS, attentionItems } from './attention';
+import { BOT_UA_EXCEPTIONS, BOT_UA_PATTERNS, attentionItems } from './attention';
 import { listOrders } from './orders';
 import { salesSummary } from './sales';
 
 /** Visitor data is kept for 90 days, so these ranges have no visitor figures. */
 const VISITOR_RANGES: RangeKey[] = ['today', '7d', '30d', '90d'];
 
-const botParams = Object.fromEntries(BOT_UA_PATTERNS.map((p, i) => [`bot${i}`, p]));
+const botParams = {
+  ...Object.fromEntries(BOT_UA_PATTERNS.map((p, i) => [`bot${i}`, p])),
+  ...Object.fromEntries(BOT_UA_EXCEPTIONS.map((x, i) => [`exc${i}`, x])),
+};
+/** The lower-cased agent with every exception removed, so "Cubot" is not read as "bot". */
+const CLEAN_UA = BOT_UA_EXCEPTIONS.reduce((expr, _, i) => `replace(${expr}, @exc${i}, '')`, 'lower(b.user_agent)');
 /** True for events whose session has an event from a robot; SQL over `telemetry_events` aliased `e`. */
 const NOT_BOT = `(e.session_id IS NULL OR e.session_id NOT IN (
   SELECT b.session_id FROM telemetry_events b
    WHERE b.session_id IS NOT NULL AND b.user_agent IS NOT NULL AND b.ts >= @from AND b.ts < @to
-     AND (${BOT_UA_PATTERNS.map((_, i) => `instr(lower(b.user_agent), @bot${i}) > 0`).join(' OR ')})))`;
+     AND (${BOT_UA_PATTERNS.map((_, i) => `instr(${CLEAN_UA}, @bot${i}) > 0`).join(' OR ')})))`;
 
 const get = (db: Database.Database, sql: string, params: object) => (db.prepare(sql).get({ ...botParams, ...params }) as { n: number }).n;
 

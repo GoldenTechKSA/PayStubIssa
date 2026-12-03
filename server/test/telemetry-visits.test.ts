@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { openDatabase } from '../src/db';
 import { TelemetryService, type IncomingBatch } from '../src/services/telemetry';
 
@@ -19,13 +19,15 @@ const visits = (db: Database.Database) => db.prepare('SELECT * FROM telemetry_vi
 
 describe('migration 6', () => {
   it('keeps existing data and adds two empty tables', () => {
-    const file = ':memory:';
-    const db = new Database(file);
+    const db = new Database(':memory:');
     // Build a version-5 database by hand: run migrations, then drop the new tables and rewind.
     const full = openDatabase(':memory:');
     const ddl = (full.prepare("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT IN ('telemetry_visits','daily_stats','telemetry_visits_day')").all() as any[]);
     for (const r of ddl) db.exec(r.sql);
     db.exec('INSERT INTO schema_version (version) VALUES (5)');
+    const present = (n: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(n);
+    expect(present('telemetry_visits')).toBe(false);
+    expect(present('daily_stats')).toBe(false);
     db.prepare(
       `INSERT INTO telemetry_events (received_at, ts, source, visitor_id, session_id, code, name, level) VALUES ('2026-12-01T00:00:00Z','2026-12-01T00:00:00Z','client','v','s',1001,'x','info')`,
     ).run();
@@ -131,6 +133,18 @@ describe('[1006] visit rows', () => {
     const r = svc.ingest(batch([{ code: 1006, name: 'visit.started', level: 'info', ts: Date.now() }]), undefined);
     expect(r.stored).toBe(1);
     expect(visits(db)[0]).toMatchObject({ device: 'unknown', is_bot: 0, source: 'direct' });
+  });
+
+  it('still stores the events when the visit row cannot be written', () => {
+    const { db, svc } = boot();
+    db.exec('DROP TABLE telemetry_visits');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const r = svc.ingest(batch([visit({ referrerHost: 'www.bing.com' })]), IPHONE);
+    expect(r.stored).toBe(1);
+    expect(db.prepare('SELECT count(*) n FROM telemetry_events').get()).toEqual({ n: 1 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).not.toContain('bing');
+    warn.mockRestore();
   });
 
   it('prune removes visits past retention', () => {

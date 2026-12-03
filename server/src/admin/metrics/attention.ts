@@ -26,7 +26,7 @@ export const ATTENTION = {
   lockoutDays: 7,
 } as const;
 
-export { BOT_UA_PATTERNS } from '../visit-classify';
+export { BOT_UA_EXCEPTIONS, BOT_UA_PATTERNS } from '../visit-classify';
 
 const HOUR_MS = 3600000;
 const DAY_MS = 24 * HOUR_MS;
