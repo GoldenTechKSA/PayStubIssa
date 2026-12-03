@@ -164,6 +164,24 @@ describe('orderDetail', () => {
     seedEvent(db, { code: 1302, sessionId: 'OPEN', ts: '2026-12-02T19:00:00.000Z', props: { orderId: open.id } });
     expect(orderDetail(db, ctx, open.id)!.timeline!.map(x => x.text)).toEqual(['Opened PayPal']);
   });
+
+  it('shows the PayPal-opened session when the earliest [2102] has no session, and still names no source', () => {
+    const db = fresh();
+    const o = seedOrder(db);
+    seedVisit(db, { sessionId: 'BROWSER', source: 'reddit', device: 'phone' });
+    seedEvent(db, { code: 1101, sessionId: 'BROWSER', ts: '2026-12-02T17:00:00.000Z' });
+    seedEvent(db, { code: 1302, sessionId: 'BROWSER', ts: '2026-12-02T17:50:00.000Z', props: { orderId: o.id } });
+    // The capture was logged without the browser's session header (a webhook-finished order, say).
+    seedEvent(db, { code: 2102, sessionId: null, source: 'server', ts: '2026-12-02T18:00:00.000Z', props: { orderId: o.id } });
+    const d = orderDetail(db, ctx, o.id)!;
+    expect(d.timeline!.map(x => x.text)).toEqual(['Started the wizard', 'Opened PayPal']);
+    // The roll-up books this order under "unknown", so the page must not name a source the totals do not.
+    expect(d.cameFrom).toBeNull();
+    // Neither event names a session: nothing to show.
+    const none = seedOrder(db);
+    seedEvent(db, { code: 2102, sessionId: null, source: 'server', ts: '2026-12-02T18:00:00.000Z', props: { orderId: none.id } });
+    expect(orderDetail(db, ctx, none.id)!.timeline).toBeNull();
+  });
 });
 
 describe('orderDetail cameFrom', () => {

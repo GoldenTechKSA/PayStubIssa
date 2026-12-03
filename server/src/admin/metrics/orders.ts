@@ -165,21 +165,32 @@ export function listOrders(
 }
 
 /**
- * The session an order's page reads from: the session of the order's earliest [2102] (by ts, then id), the same session the
- * roll-up books the order's revenue under (a replayed capture logs a later [2102], possibly under another session). With no
- * [2102] at all (an order never captured), the latest PayPal-opened [1302] session is the fallback.
+ * The sessions an order's page reads from. `attributed` is the session of the order's earliest [2102] (by ts, then id), the
+ * same session the roll-up books the order's revenue under (a replayed capture logs a later [2102], possibly under another
+ * session); with no [2102] at all (an order never captured) it is the latest PayPal-opened [1302] session. `timeline` is
+ * the same, except that when the earliest [2102] carries no session (a capture logged without the browser's session, such
+ * as one a webhook finished) it falls back to that [1302] session, so the page still shows what the buyer did. "Came from"
+ * reads `attributed` only: the roll-up books such an order under `unknown`, and the page must not name a source the totals
+ * do not.
  */
-function sessionOfOrder(db: Database.Database, id: string): string | null {
+function sessionsOfOrder(db: Database.Database, id: string): { attributed: string | null; timeline: string | null } {
+  const opened = (): string | null =>
+    (
+      db
+        .prepare(
+          `SELECT session_id AS sid FROM telemetry_events
+            WHERE code = 1302 AND session_id IS NOT NULL AND json_extract(props_json, '$.orderId') = ?
+            ORDER BY ts DESC, id DESC LIMIT 1`,
+        )
+        .get(id) as { sid: string } | undefined
+    )?.sid ?? null;
   const paid = firstPaymentSessions(db, [id]);
-  if (paid.has(id)) return paid.get(id) ?? null;
-  const opened = db
-    .prepare(
-      `SELECT session_id AS sid FROM telemetry_events
-        WHERE code = 1302 AND session_id IS NOT NULL AND json_extract(props_json, '$.orderId') = ?
-        ORDER BY ts DESC, id DESC LIMIT 1`,
-    )
-    .get(id) as { sid: string } | undefined;
-  return opened?.sid ?? null;
+  if (!paid.has(id)) {
+    const session = opened();
+    return { attributed: session, timeline: session };
+  }
+  const attributed = paid.get(id) ?? null;
+  return { attributed, timeline: attributed ?? opened() };
 }
 
 function timelineFor(db: Database.Database, session: string | null): TimelineItem[] | null {
@@ -201,7 +212,7 @@ export function orderDetail(db: Database.Database, ctx: AdminCtx, id: string): O
   const row = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as OrderRow | undefined;
   if (!row || (row.paypal_env !== ctx.paypalEnv && row.paypal_env !== 'none')) return null;
   const facts = factsOf(row);
-  const session = sessionOfOrder(db, id);
+  const sessions = sessionsOfOrder(db, id);
 
   const corrected = db.prepare('SELECT id FROM orders WHERE corrects_order_id = ? ORDER BY created_at, id').all(id) as { id: string }[];
   const codes = db
@@ -234,8 +245,8 @@ export function orderDetail(db: Database.Database, ctx: AdminCtx, id: string): O
     correctsOrderId: row.corrects_order_id,
     correctedByOrderIds: corrected.map(c => c.id),
     correctionCodes: codes.map(c => ({ code: c.code, createdAt: c.created_at, expiresAt: c.expires_at, usedAt: c.used_at })),
-    timeline: timelineFor(db, session),
-    cameFrom: cameFromOf(db, session),
+    timeline: timelineFor(db, sessions.timeline),
+    cameFrom: cameFromOf(db, sessions.attributed),
     webhookEvents: hooks.map(h => ({ at: h.received_at, eventType: h.event_type, outcome: h.outcome, cents: h.amount_cents })),
     correctionCommand: `node scripts/correction-code.js ${row.id}`,
   };

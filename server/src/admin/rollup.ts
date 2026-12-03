@@ -146,7 +146,7 @@ export interface WindowFilter {
  * holding more events than this is not read: the Visitors and Funnel pages answer RANGE_TOO_LARGE and the Overview leaves
  * its visitor figures out. The roll-up is not limited (it reads one day at a time).
  */
-export const RAW_EVENT_LIMIT = 250_000;
+export const RAW_EVENT_LIMIT = 100_000;
 
 /** Whether the window [from, to) holds no more than `limit` events: an indexed count on `ts` that stops one past the limit. */
 export function fitsRawLimit(db: Database.Database, from: string, to: string, limit: number = RAW_EVENT_LIMIT): boolean {
