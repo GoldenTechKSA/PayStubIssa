@@ -22,7 +22,7 @@ describe('migration 6', () => {
     const db = new Database(':memory:');
     // Build a version-5 database by hand: run migrations, then drop the new tables and rewind.
     const full = openDatabase(':memory:');
-    const ddl = (full.prepare("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT IN ('telemetry_visits','daily_stats','telemetry_visits_day','api_request_stats','process_starts','job_runs','job_runs_job')").all() as any[]);
+    const ddl = (full.prepare("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT IN ('telemetry_visits','daily_stats','telemetry_visits_day','api_request_stats','process_starts','job_runs','job_runs_job','api_request_hourly')").all() as any[]);
     for (const r of ddl) db.exec(r.sql);
     db.exec('INSERT INTO schema_version (version) VALUES (5)');
     const present = (n: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(n);
@@ -50,7 +50,7 @@ describe('migration 6', () => {
     const f = path.join(dir, 'x.sqlite');
     fs.writeFileSync(f, dump);
     const migrated = openDatabase(f);
-    expect((migrated.prepare('SELECT version FROM schema_version').get() as any).version).toBe(8);
+    expect((migrated.prepare('SELECT version FROM schema_version').get() as any).version).toBe(9);
     expect(migrated.prepare('SELECT count(*) n FROM orders').get()).toEqual({ n: 1 });
     expect(migrated.prepare('SELECT count(*) n FROM telemetry_events').get()).toEqual({ n: 1 });
     expect(migrated.prepare('SELECT count(*) n FROM telemetry_visits').get()).toEqual({ n: 0 });

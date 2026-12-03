@@ -45,6 +45,7 @@ export function wireAdmin(
       idleMinutes: config.ADMIN_SESSION_IDLE_MINUTES,
       webhookConfigured: config.PAYPAL_WEBHOOK_ID !== undefined,
       maxHours: config.ADMIN_SESSION_MAX_HOURS,
+      databasePath: config.databasePath,
     };
     const prune = () => {
       try {

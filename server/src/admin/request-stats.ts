@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { RequestHandler } from 'express';
 import { recordJob } from './job-runs';
+import { pruneRequestHours, rollupRequestHours } from './request-hours';
 import { INTAKE_REJECTED_METRIC, INTAKE_SCRUBBED_METRIC } from './rollup';
 import { localDay } from './time';
 
@@ -152,6 +153,16 @@ export class RequestStats {
   flush(): void {
     this.flushRequests();
     this.flushIntake();
+    this.sumHours();
+  }
+
+  /** Sums finished hours for the Operations page; cheap when there is nothing new. A failure is one log line. */
+  private sumHours(): void {
+    try {
+      rollupRequestHours(this.deps.db, this.now());
+    } catch (err) {
+      console.error('[request-stats] hourly summary failed:', err instanceof Error ? err.message : 'unknown error');
+    }
   }
 
   private flushRequests(): void {
@@ -252,6 +263,7 @@ export class RequestStats {
       const now = this.now();
       const cut = (days: number) => new Date(now.getTime() - days * DAY_MS).toISOString();
       const stats = db.prepare('DELETE FROM api_request_stats WHERE minute < ?').run(cut(REQUEST_STATS_RETENTION_DAYS).slice(0, 16) + 'Z').changes;
+      pruneRequestHours(db, cut(REQUEST_STATS_RETENTION_DAYS));
       db.prepare('DELETE FROM process_starts WHERE at < ?').run(cut(MARKER_RETENTION_DAYS));
       db.prepare('DELETE FROM job_runs WHERE at < ?').run(cut(MARKER_RETENTION_DAYS));
       recordJob(db, 'request_stats_prune', `${stats} rows deleted`, now);

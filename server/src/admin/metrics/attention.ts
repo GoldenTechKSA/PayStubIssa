@@ -4,6 +4,7 @@ import type { AdminCtx } from '../../routes/admin';
 import type { AuditRow } from '../auth-service';
 import { isPaid } from '../order-facts';
 import { localDay } from '../time';
+import { realProbe, storageStats, type StorageProbe } from './storage';
 import type { AttentionItem, AttentionLevel } from '../types';
 import { disputeWindow } from './sales';
 import { notDownloadedSince } from './orders';
@@ -24,6 +25,11 @@ export const ATTENTION = {
   codeExpiryDays: 3,
   signInFailures24h: 5,
   lockoutDays: 7,
+  apiErrorRate: 0.05,
+  apiErrorMinRequests: 20,
+  diskUsedShare: 0.8,
+  restartWindowHours: 24,
+  restartGapMinutes: 5,
 } as const;
 
 export { BOT_UA_EXCEPTIONS, BOT_UA_PATTERNS } from '../visit-classify';
@@ -39,6 +45,9 @@ const SPIKES: { code: number; what: string }[] = [
 interface Extra {
   webhookConfigured: boolean;
   audit: AuditRow[];
+  /** The configured database file; the disk check is skipped without it. */
+  databasePath?: string;
+  storage?: StorageProbe;
 }
 type Rule = (db: Database.Database, ctx: AdminCtx, extra: Extra, now: number) => AttentionItem[];
 
@@ -80,25 +89,29 @@ const disputeRate: Rule = (db, ctx) => {
     : [];
 };
 
-const spikes: Rule = (db, _c, _e, now) => {
+/** Whether a code is spiking: more than the minimum in the last 24 hours and over the factor times the daily average of the baseline fortnight before. */
+export function spikeOf(db: Database.Database, code: number, now: number): { recent: number; spike: boolean } {
   const windowStart = now - ATTENTION.spikeWindowHours * HOUR_MS;
   const baselineStart = windowStart - ATTENTION.spikeBaselineDays * DAY_MS;
+  const recent = count(db, 'SELECT COUNT(*) AS n FROM telemetry_events WHERE code = @code AND ts >= @from AND ts <= @to', {
+    code,
+    from: iso(windowStart),
+    to: iso(now),
+  });
+  if (recent <= ATTENTION.spikeMinCount) return { recent, spike: false };
+  const before = count(db, 'SELECT COUNT(*) AS n FROM telemetry_events WHERE code = @code AND ts >= @from AND ts < @to', {
+    code,
+    from: iso(baselineStart),
+    to: iso(windowStart),
+  });
+  return { recent, spike: recent > (ATTENTION.spikeFactor * before) / ATTENTION.spikeBaselineDays };
+}
+
+const spikes: Rule = (db, _c, _e, now) => {
   const out: AttentionItem[] = [];
   for (const { code, what } of SPIKES) {
-    const recent = count(db, 'SELECT COUNT(*) AS n FROM telemetry_events WHERE code = @code AND ts >= @from AND ts <= @to', {
-      code,
-      from: iso(windowStart),
-      to: iso(now),
-    });
-    if (recent <= ATTENTION.spikeMinCount) continue;
-    const before = count(db, 'SELECT COUNT(*) AS n FROM telemetry_events WHERE code = @code AND ts >= @from AND ts < @to', {
-      code,
-      from: iso(baselineStart),
-      to: iso(windowStart),
-    });
-    if (recent > (ATTENTION.spikeFactor * before) / ATTENTION.spikeBaselineDays) {
-      out.push({ level: 'serious', key: `spike:${code}`, text: `${what}: ${recent} in the last 24 hours`, link: { section: 'operations' } });
-    }
+    const { recent, spike } = spikeOf(db, code, now);
+    if (spike) out.push({ level: 'serious', key: `spike:${code}`, text: `${what}: ${recent} in the last 24 hours`, link: { section: 'operations' } });
   }
   return out;
 };
@@ -172,6 +185,42 @@ const signIns: Rule = (_d, _c, extra, now) => {
   return out;
 };
 
+/** More than 5% of the last hour's measured requests ended in a 5xx, out of at least 20. */
+const apiErrors: Rule = (db, _c, _e, now) => {
+  const r = db
+    .prepare("SELECT COALESCE(SUM(count), 0) AS n, COALESCE(SUM(CASE WHEN status_class = '5xx' THEN count ELSE 0 END), 0) AS e FROM api_request_stats WHERE minute >= ? AND minute <= ?")
+    .get(iso(now - HOUR_MS).slice(0, 16) + 'Z', iso(now).slice(0, 16) + 'Z') as { n: number; e: number };
+  return r.n >= ATTENTION.apiErrorMinRequests && r.e / r.n > ATTENTION.apiErrorRate
+    ? [{ level: 'serious', key: 'api-errors', text: `${r.e} of ${plural(r.n, 'request')} in the last hour failed on the server (${((r.e / r.n) * 100).toFixed(1)}%)`, link: { section: 'operations' } }]
+    : [];
+};
+
+const diskSpace: Rule = (_d, _c, extra) => {
+  if (!extra.databasePath) return [];
+  const { diskUsedShare } = storageStats(extra.databasePath, extra.storage ?? realProbe);
+  return diskUsedShare !== null && diskUsedShare > ATTENTION.diskUsedShare
+    ? [{ level: 'warning', key: 'disk-space', text: `The server disk is ${(diskUsedShare * 100).toFixed(0)}% full`, link: { section: 'operations' } }]
+    : [];
+};
+
+/**
+ * More than one separate start in the last 24 hours. Starts closer than 5 minutes to the one before them are one
+ * event (a deploy that retried), so a retry loop of five boots raises nothing and a start hours later does.
+ */
+const restarts: Rule = (db, _c, _e, now) => {
+  const rows = db.prepare('SELECT at FROM process_starts WHERE at >= ? AND at <= ? ORDER BY at').all(iso(now - ATTENTION.restartWindowHours * HOUR_MS), iso(now)) as { at: string }[];
+  let events = 0;
+  let last = -Infinity;
+  for (const { at } of rows) {
+    const t = Date.parse(at);
+    if (t - last > ATTENTION.restartGapMinutes * 60000) events++;
+    last = t;
+  }
+  return events > 1
+    ? [{ level: 'warning', key: 'restarts', text: `The server restarted ${events} separate times in the last 24 hours`, link: { section: 'operations' } }]
+    : [];
+};
+
 const RULES: [string, Rule][] = [
   ['disputes', disputes],
   ['webhook-attention', webhookAttention],
@@ -183,6 +232,9 @@ const RULES: [string, Rule][] = [
   ['not-downloaded', notDownloaded],
   ['code-expiring', codeExpiring],
   ['sign-ins', signIns],
+  ['api-errors', apiErrors],
+  ['disk-space', diskSpace],
+  ['restarts', restarts],
 ];
 
 const ORDER: Record<AttentionLevel, number> = { critical: 0, serious: 1, warning: 2 };

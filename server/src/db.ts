@@ -169,6 +169,20 @@ const MIGRATIONS: string[] = [
    CREATE TABLE process_starts (at TEXT PRIMARY KEY);
    CREATE TABLE job_runs (id INTEGER PRIMARY KEY, job TEXT NOT NULL, at TEXT NOT NULL, detail TEXT);
    CREATE INDEX job_runs_job ON job_runs (job, at);`,
+
+  // 9 - operations: request timing summed per whole hour (bucket counts as plain integer columns), so the 7 and 30 day
+  // views read a few thousand rows instead of every minute row. Built from api_request_stats by rollupRequestHours.
+  `CREATE TABLE api_request_hourly (
+     hour         TEXT NOT NULL,
+     route        TEXT NOT NULL,
+     status_class TEXT NOT NULL,
+     count        INTEGER NOT NULL,
+     sum_ms       REAL NOT NULL,
+     max_ms       REAL NOT NULL,
+     b0 INTEGER NOT NULL, b1 INTEGER NOT NULL, b2 INTEGER NOT NULL, b3 INTEGER NOT NULL, b4 INTEGER NOT NULL,
+     b5 INTEGER NOT NULL, b6 INTEGER NOT NULL, b7 INTEGER NOT NULL, b8 INTEGER NOT NULL, b9 INTEGER NOT NULL,
+     PRIMARY KEY (hour, route, status_class)
+   );`,
 ];
 
 /** Open (creating if needed) the SQLite file and bring the schema up to date. */

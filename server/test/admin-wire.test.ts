@@ -35,6 +35,7 @@ describe('wireAdmin', () => {
     const close = vi.fn();
     const w = wireAdmin(config(), db, makeTelemetry(db).telemetry, () => ({ close }) as any)!;
     expect(w.deps.secureCookie).toBe(false);
+    expect(w.deps.databasePath).toBe('C:/not-memory.db');
     w.stop();
     expect(close).toHaveBeenCalled();
   });
