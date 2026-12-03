@@ -25,7 +25,7 @@ async function expectHttp(p: Promise<unknown>, status: number, code: string) {
 describe('OrderService', () => {
   it('creates an order with a server-side quote and records it', async () => {
     const { service, paypal } = makeService();
-    const created = await service.createOrder(cart, { attestedAt: '2026-10-10T10:00:00Z', templateId: 0, termsVersion: '2026-11-01' });
+    const created = await service.createOrder(cart, { attestedAt: '2026-10-10T10:00:00Z', templateId: 0, templateKey: 'template-simple', termsVersion: '2026-11-01' });
 
     expect(created.orderId).toBe('ORDER1');
     expect(created.quote.totalCents).toBe(2397);
@@ -36,7 +36,7 @@ describe('OrderService', () => {
     const row = service.getRow('ORDER1')!;
     expect(row.status).toBe('CREATED');
     expect(row.total_cents).toBe(2397);
-    expect(JSON.parse(row.client_meta_json!)).toMatchObject({ attestedAt: '2026-10-10T10:00:00Z', templateId: 0, termsVersion: '2026-11-01' });
+    expect(JSON.parse(row.client_meta_json!)).toMatchObject({ attestedAt: '2026-10-10T10:00:00Z', templateId: 0, templateKey: 'template-simple', termsVersion: '2026-11-01' });
   });
 
   it('stores the fingerprint and returns it from capture, replayed capture and verify', async () => {

@@ -1,0 +1,204 @@
+import type Database from 'better-sqlite3';
+import type { OrderRow } from '../../db';
+import type { AdminCtx } from '../../routes/admin';
+import type { AuditRow } from '../auth-service';
+import { isPaid } from '../order-facts';
+import { localDay } from '../time';
+import type { AttentionItem, AttentionLevel } from '../types';
+import { disputeWindow } from './sales';
+import { notDownloadedSince } from './orders';
+
+export type { AttentionItem, AttentionLevel };
+
+/** Every threshold of the needs-attention panel, in one place. */
+export const ATTENTION = {
+  disputeDays: 30,
+  webhookAttentionDays: 7,
+  disputeRate: 0.01,
+  spikeWindowHours: 24,
+  spikeMinCount: 3,
+  spikeFactor: 3,
+  spikeBaselineDays: 14,
+  quietHours: 48,
+  notDownloadedDays: 7,
+  codeExpiryDays: 3,
+  signInFailures24h: 5,
+  lockoutDays: 7,
+} as const;
+
+/** Lower-case substrings; a session with any event whose user agent holds one is a robot's. */
+export const BOT_UA_PATTERNS: readonly string[] = ['bot', 'crawl', 'spider', 'headless', 'lighthouse', 'pingdom', 'uptime', 'monitor'];
+
+const HOUR_MS = 3600000;
+const DAY_MS = 24 * HOUR_MS;
+const SPIKES: { code: number; what: string }[] = [
+  { code: 1404, what: 'PDF download failures' },
+  { code: 2103, what: 'Payment capture failures' },
+  { code: 1307, what: 'PayPal button failures' },
+];
+
+interface Extra {
+  webhookConfigured: boolean;
+  audit: AuditRow[];
+}
+type Rule = (db: Database.Database, ctx: AdminCtx, extra: Extra, now: number) => AttentionItem[];
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const count = (db: Database.Database, sql: string, params: object) => (db.prepare(sql).get(params) as { n: number }).n;
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+const disputes: Rule = (db, ctx, _e, now) => {
+  const since = iso(now - ATTENTION.disputeDays * DAY_MS);
+  const rows = db
+    .prepare('SELECT * FROM orders WHERE paypal_env = @env AND (disputed_at >= @since OR reversed_at >= @since) ORDER BY created_at, id')
+    .all({ env: ctx.paypalEnv, since }) as OrderRow[];
+  return rows
+    .filter(r => isPaid(r, ctx.paypalEnv))
+    .map(r => {
+      const at = [r.disputed_at, r.reversed_at].filter((t): t is string => t !== null && t >= since).sort()[0];
+      return {
+        level: 'critical' as const,
+        key: `dispute:${r.id}`,
+        text: `Dispute opened on ${localDay(at, ctx.tz)}, check PayPal's Resolution Center`,
+        link: { section: 'orders' as const, orderId: r.id },
+      };
+    });
+};
+
+const webhookAttention: Rule = (db, _c, _e, now) => {
+  const n = count(db, 'SELECT COUNT(*) AS n FROM telemetry_events WHERE code = 2108 AND ts >= @since', {
+    since: iso(now - ATTENTION.webhookAttentionDays * DAY_MS),
+  });
+  return n === 0
+    ? []
+    : [{ level: 'critical', key: 'webhook-attention', text: `PayPal reported something that needs a look (${plural(n, 'event')} in the last 7 days)`, link: { section: 'operations' } }];
+};
+
+const disputeRate: Rule = (db, ctx) => {
+  const { rate } = disputeWindow(db, ctx);
+  return rate !== null && rate >= ATTENTION.disputeRate
+    ? [{ level: 'critical', key: 'dispute-rate', text: `The dispute rate is ${(rate * 100).toFixed(1)}%, at or above ${(ATTENTION.disputeRate * 100).toFixed(1)}%`, link: { section: 'sales' } }]
+    : [];
+};
+
+const spikes: Rule = (db, _c, _e, now) => {
+  const windowStart = now - ATTENTION.spikeWindowHours * HOUR_MS;
+  const baselineStart = windowStart - ATTENTION.spikeBaselineDays * DAY_MS;
+  const out: AttentionItem[] = [];
+  for (const { code, what } of SPIKES) {
+    const recent = count(db, 'SELECT COUNT(*) AS n FROM telemetry_events WHERE code = @code AND ts >= @from AND ts <= @to', {
+      code,
+      from: iso(windowStart),
+      to: iso(now),
+    });
+    if (recent <= ATTENTION.spikeMinCount) continue;
+    const before = count(db, 'SELECT COUNT(*) AS n FROM telemetry_events WHERE code = @code AND ts >= @from AND ts < @to', {
+      code,
+      from: iso(baselineStart),
+      to: iso(windowStart),
+    });
+    if (recent > (ATTENTION.spikeFactor * before) / ATTENTION.spikeBaselineDays) {
+      out.push({ level: 'serious', key: `spike:${code}`, text: `${what}: ${recent} in the last 24 hours`, link: { section: 'operations' } });
+    }
+  }
+  return out;
+};
+
+const quiet: Rule = (db, ctx, _e, now) => {
+  const windowStart = now - ATTENTION.quietHours * HOUR_MS;
+  const sale = "status = 'COMPLETED' AND paypal_env = @env AND corrects_order_id IS NULL AND captured_at";
+  const recent = count(db, `SELECT COUNT(*) AS n FROM orders WHERE ${sale} >= @from AND ${sale} <= @to`, {
+    env: ctx.paypalEnv,
+    from: iso(windowStart),
+    to: iso(now),
+  });
+  if (recent > 0) return [];
+  const before = count(db, `SELECT COUNT(*) AS n FROM orders WHERE ${sale} >= @from AND ${sale} < @to`, {
+    env: ctx.paypalEnv,
+    from: iso(windowStart - ATTENTION.spikeBaselineDays * DAY_MS),
+    to: iso(windowStart),
+  });
+  return before / ATTENTION.spikeBaselineDays >= 1
+    ? [{ level: 'serious', key: 'no-orders', text: 'No completed order in the last 48 hours, after a fortnight of at least one a day', link: { section: 'sales' } }]
+    : [];
+};
+
+const webhookMissing: Rule = (_d, _c, extra) =>
+  extra.webhookConfigured
+    ? []
+    : [{ level: 'serious', key: 'webhook-missing', text: 'PayPal webhooks are not set up, so refunds and disputes will not reach the ledger', link: { section: 'operations' } }];
+
+const webhookRejected: Rule = (db, _c, _e, now) => {
+  const n = count(db, 'SELECT COUNT(*) AS n FROM telemetry_events WHERE code = 2107 AND ts >= @since', {
+    since: iso(now - ATTENTION.webhookAttentionDays * DAY_MS),
+  });
+  return n === 0
+    ? []
+    : [{ level: 'serious', key: 'webhook-rejected', text: `A webhook was rejected for a bad signature (${plural(n, 'time')} in the last 7 days)`, link: { section: 'operations' } }];
+};
+
+const notDownloaded: Rule = (db, ctx, _e, now) => {
+  const rows = notDownloadedSince(db, ctx, iso(now - ATTENTION.notDownloadedDays * DAY_MS));
+  if (rows.length === 0) return [];
+  return [
+    {
+      level: 'warning',
+      key: 'not-downloaded',
+      text: `${plural(rows.length, 'order')} paid in the last 7 days and never printed or downloaded`,
+      link: { section: 'orders', ...(rows.length === 1 ? { orderId: rows[0].id } : {}) },
+    },
+  ];
+};
+
+const codeExpiring: Rule = (db, _c, _e, now) => {
+  const n = count(db, 'SELECT COUNT(*) AS n FROM correction_codes WHERE used_at IS NULL AND expires_at > @now AND expires_at <= @until', {
+    now: iso(now),
+    until: iso(now + ATTENTION.codeExpiryDays * DAY_MS),
+  });
+  return n === 0
+    ? []
+    : [{ level: 'warning', key: 'code-expiring', text: `${plural(n, 'correction code')} unused and expiring within 3 days`, link: { section: 'orders' } }];
+};
+
+const signIns: Rule = (_d, _c, extra, now) => {
+  const out: AttentionItem[] = [];
+  const failed = extra.audit.filter(a => a.event === 'login_failed' && a.at >= iso(now - DAY_MS)).length;
+  if (failed >= ATTENTION.signInFailures24h) {
+    out.push({ level: 'warning', key: 'sign-in-failures', text: `${failed} failed admin sign-ins in the last 24 hours`, link: { section: 'operations' } });
+  }
+  const locked = extra.audit.filter(a => a.event === 'locked_out' && a.at >= iso(now - ATTENTION.lockoutDays * DAY_MS)).length;
+  if (locked > 0) {
+    out.push({ level: 'warning', key: 'locked-out', text: `Admin sign-in was locked ${plural(locked, 'time')} in the last 7 days`, link: { section: 'operations' } });
+  }
+  return out;
+};
+
+const RULES: [string, Rule][] = [
+  ['disputes', disputes],
+  ['webhook-attention', webhookAttention],
+  ['dispute-rate', disputeRate],
+  ['spikes', spikes],
+  ['no-orders', quiet],
+  ['webhook-missing', webhookMissing],
+  ['webhook-rejected', webhookRejected],
+  ['not-downloaded', notDownloaded],
+  ['code-expiring', codeExpiring],
+  ['sign-ins', signIns],
+];
+
+const ORDER: Record<AttentionLevel, number> = { critical: 0, serious: 1, warning: 2 };
+
+/** Everything that needs the owner's eye, critical first. One broken check never hides the others. */
+export function attentionItems(db: Database.Database, ctx: AdminCtx, extra: Extra): AttentionItem[] {
+  const now = ctx.now().getTime();
+  const items: AttentionItem[] = [];
+  for (const [name, rule] of RULES) {
+    try {
+      items.push(...rule(db, ctx, extra, now));
+    } catch (err) {
+      console.error(`[admin] attention rule "${name}" failed`, err);
+      items.push({ level: 'serious', key: `rule-error:${name}`, text: `A check could not run: ${name}`, link: null });
+    }
+  }
+  return items.map((item, i) => ({ item, i })).sort((a, b) => ORDER[a.item.level] - ORDER[b.item.level] || a.i - b.i).map(x => x.item);
+}

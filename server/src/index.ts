@@ -4,6 +4,7 @@ import { createPayPalClient } from './services/paypal';
 import { OrderService } from './services/orders';
 import { TelemetryService } from './services/telemetry';
 import { WebhookService } from './services/webhooks';
+import { wireAdmin } from './admin/wire';
 import { createApp } from './app';
 
 function main(): void {
@@ -51,13 +52,16 @@ function main(): void {
     console.warn('[config] PAYPAL_WEBHOOK_ID is not set — PayPal webhooks are refused (refunds and disputes will not reach the ledger).');
   }
 
-  const app = createApp({ config, orders, telemetry, webhooks });
+  const adminWiring = wireAdmin(config, db, telemetry);
+  const admin = adminWiring?.deps ?? null;
+
+  const app = createApp({ config, orders, telemetry, webhooks, admin });
   const server = app.listen(config.PORT, config.HOST, () => {
     telemetry.startPruneTimer();
     orders.startPruneTimer();
     console.log(
       `[api] listening on http://${config.HOST}:${config.PORT} ` +
-        `(env=${config.NODE_ENV}, paypal=${config.PAYPAL_ENV}, webhook=${webhooks.configured ? 'on' : 'off'}, db=${config.databasePath})`,
+        `(env=${config.NODE_ENV}, paypal=${config.PAYPAL_ENV}, webhook=${webhooks.configured ? 'on' : 'off'}, admin=${admin ? 'on' : 'off'}, db=${config.databasePath})`,
     );
   });
 
@@ -66,6 +70,7 @@ function main(): void {
     telemetry.stopPruneTimer();
     orders.stopPruneTimer();
     server.close(() => {
+      adminWiring?.stop();
       db.close();
       process.exit(0);
     });

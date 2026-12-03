@@ -16,6 +16,7 @@ import TemplateStep from "./steps/TemplateStep";
 import ReviewStep from "./steps/ReviewStep";
 import { telemetry } from "../../services/telemetry-service";
 import { T } from "../../telemetry/codes";
+import { templateKeyOf } from "../../utils/template-key";
 import { isDevUnlock } from "../../utils/dev-flags";
 import { normalizeStubCount } from "../../constants/pricing";
 import { lockStatus, restorePayloads } from "../../utils/paid-lock";
@@ -208,6 +209,7 @@ const PaystubWizard = () => {
   // Each step calls onNext only after its own validation passed, so "completed" is accurate.
   const goNext = () => {
     telemetry.emit(T.WIZARD_STEP_COMPLETED, { step: active, name: STEPS[active] });
+    if (STEPS[active] === "Template") telemetry.emit(T.TEMPLATE_CONFIRMED, { templateKey: templateKeyOf(appSettings.configPath) });
     if (active < STEPS.length - 1) setActive(a => a + 1);
   };
   const goBack = () => {

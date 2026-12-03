@@ -1,5 +1,5 @@
-import React from "react";
-import { Route, Routes, Link as RouterLink } from "react-router-dom";
+import React, { Suspense } from "react";
+import { Route, Routes, Link as RouterLink, useLocation } from "react-router-dom";
 import { Container, Typography, Button } from "@mui/material";
 import AppHeader from "./common/app-header";
 import AppFooter from "./common/app-footer";
@@ -17,7 +17,11 @@ import { PriceProvider } from "../contexts/price-context";
 import TelemetryErrorBoundary from "./common/telemetry-error-boundary";
 import { RouteTelemetry } from "./common/route-telemetry";
 import { RouteMeta } from "./common/route-meta";
+import { isAdminPath } from "../constants/page-meta";
 import PaystubWizard from "./wizard/PaystubWizard";
+
+// The admin dashboard is its own bundle: visitors to the public site never download it.
+const AdminApp = React.lazy(() => import("./admin/admin-app"));
 
 const NotFound: React.FC = () => (
   <Container maxWidth="sm" sx={{ py: 10, textAlign: "center" }}>
@@ -39,6 +43,7 @@ const TELEMETRY_CONFIG: Partial<TelemetryConfig> = {
 };
 
 const App: React.FC = () => {
+  const isAdmin = isAdminPath(useLocation().pathname);
   return (
     <TelemetryProvider config={TELEMETRY_CONFIG}>
       <RouteTelemetry />
@@ -46,7 +51,7 @@ const App: React.FC = () => {
       <PriceProvider>
       <TelemetryErrorBoundary componentName="App">
         <div className="app-root">
-          <AppHeader />
+          {!isAdmin && <AppHeader />}
           <main className="app-main">
             <Routes>
               <Route path="/" element={<HeroPage />} />
@@ -58,10 +63,11 @@ const App: React.FC = () => {
               <Route path="/privacy" element={<PrivacyPolicy />} />
               <Route path="/accessibility" element={<AccessibilityPolicy />} />
               <Route path="/terms" element={<TermsOfUser />} />
+              <Route path="/admin/*" element={<Suspense fallback={null}><AdminApp /></Suspense>} />
               <Route path="*" element={<NotFound />} />
             </Routes>
           </main>
-          <AppFooter />
+          {!isAdmin && <AppFooter />}
         </div>
       </TelemetryErrorBoundary>
       </PriceProvider>

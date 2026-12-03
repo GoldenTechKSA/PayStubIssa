@@ -80,6 +80,20 @@ export const PAGE_META: Record<string, PageMeta> = {
   },
 };
 
+/**
+ * Routed but private: never in the sitemap, never in robots.txt, always noindex. Not listed in
+ * PAGE_META (page-meta.test.tsx and sitemap.test.ts filter these out of the router's list).
+ */
+export const PRIVATE_ROUTES: readonly string[] = ['/admin/*'];
+
+/** True for `/admin` and everything under it (not `/administrator`), whatever the case. */
+export function isAdminPath(pathname: string): boolean {
+  const p = pathname.toLowerCase();
+  return p === '/admin' || p.startsWith('/admin/');
+}
+
+const ADMIN_META: PageMeta = { title: `Admin | ${BRAND_NAME}`, description: '' };
+
 /** Any address that is not a page. Search engines are told not to index it. */
 export const NOT_FOUND_META: PageMeta = {
   title: `Page not found | ${BRAND_NAME}`,
@@ -92,6 +106,7 @@ export const NOT_FOUND_META: PageMeta = {
  */
 export function pageMetaFor(pathname: string): { meta: PageMeta; canonicalPath: string | null } {
   const wanted = (pathname.replace(/\/+$/, '') || '/').toLowerCase();
+  if (isAdminPath(wanted)) return { meta: ADMIN_META, canonicalPath: null };
   const path = Object.keys(PAGE_META).find(p => p.toLowerCase() === wanted);
   return path ? { meta: PAGE_META[path], canonicalPath: path } : { meta: NOT_FOUND_META, canonicalPath: null };
 }

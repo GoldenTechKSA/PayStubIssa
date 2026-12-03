@@ -27,7 +27,7 @@ export const NAME_RE = /^[a-z0-9_.]{1,64}$/;
 
 /** Mirrors ALLOW_KEYS in server/src/telemetry/scrub.ts. Keep the two in sync. */
 export const ALLOWED_PROP_KEYS: ReadonlySet<string> = new Set([
-  'templateId', 'amountCents', 'stubCount', 'step', 'name', 'path', 'ms', 'orderId', 'code',
+  'templateId', 'templateKey', 'amountCents', 'stubCount', 'step', 'name', 'path', 'ms', 'orderId', 'code',
   'message', 'pages', 'attested', 'draftRestored', 'from', 'to', 'lastStep', 'component',
   'count', 'keys', 'reason', 'totalCents', 'captureId', 'capturedCents', 'currency', 'placement',
 ]);
@@ -52,7 +52,8 @@ export const T = {
   WIZARD_EXITED: { code: 1106, name: 'wizard.exited', level: 'info', props: ['lastStep'] },
 
   // 12xx — template
-  TEMPLATE_SELECTED: { code: 1201, name: 'template.selected', level: 'info', props: ['templateId'] },
+  TEMPLATE_SELECTED: { code: 1201, name: 'template.selected', level: 'info', props: ['templateId', 'templateKey'] },
+  TEMPLATE_CONFIRMED: { code: 1202, name: 'template.confirmed', level: 'info', props: ['templateKey'] },
 
   // 13xx — review & payment
   REVIEW_ATTESTED: { code: 1301, name: 'review.attested', level: 'info', props: ['attested'] },
@@ -60,7 +61,7 @@ export const T = {
   PAYMENT_CAPTURE_STARTED: { code: 1303, name: 'payment.capture_started', level: 'info', props: ['orderId'] },
   PAYMENT_SUCCEEDED: {
     code: 1304, name: 'payment.succeeded', level: 'info',
-    props: ['orderId', 'amountCents', 'currency', 'stubCount', 'templateId'],
+    props: ['orderId', 'amountCents', 'currency', 'stubCount', 'templateId', 'templateKey'],
   },
   PAYMENT_FAILED: { code: 1305, name: 'payment.failed', level: 'error', props: ['orderId', 'code', 'message'] },
   PAYMENT_CANCELLED: { code: 1306, name: 'payment.cancelled', level: 'info', props: ['orderId'] },

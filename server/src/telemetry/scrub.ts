@@ -14,7 +14,7 @@ export const DENY_SUBSTRINGS: readonly string[] = [
 
 /** Keys the registry is allowed to emit even though they match a deny substring. */
 export const ALLOW_KEYS: ReadonlySet<string> = new Set([
-  'templateId', 'amountCents', 'stubCount', 'step', 'path', 'ms', 'orderId', 'code',
+  'templateId', 'templateKey', 'amountCents', 'stubCount', 'step', 'path', 'ms', 'orderId', 'code',
   'message', 'pages', 'attested', 'draftRestored', 'from', 'to', 'lastStep', 'component',
   'count', 'keys', 'reason', 'totalCents', 'captureId', 'capturedCents', 'currency', 'placement',
 ]);

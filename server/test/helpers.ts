@@ -7,6 +7,10 @@ import type { Config } from '../src/config';
 import type Database from 'better-sqlite3';
 import { TelemetryService } from '../src/services/telemetry';
 import { WebhookService } from '../src/services/webhooks';
+import { AdminAuthService } from '../src/admin/auth-service';
+import { hashPassword } from '../src/admin/password';
+import { generateTotpSecret, totpAt } from '../src/admin/totp';
+import type { AdminDeps } from '../src/routes/admin';
 
 export const JWT_SECRET = 'test-secret-that-is-definitely-longer-than-32-chars';
 
@@ -42,6 +46,12 @@ export const testConfig: Config = {
   coupons: {},
   DATABASE_PATH: ':memory:',
   databasePath: ':memory:',
+  ADMIN_PASSWORD_HASH: undefined,
+  ADMIN_TOTP_SECRET: undefined,
+  ADMIN_SESSION_IDLE_MINUTES: 30,
+  ADMIN_SESSION_MAX_HOURS: 12,
+  ADMIN_TIMEZONE: 'America/Los_Angeles',
+  adminConfigured: false,
   TELEMETRY_ENABLED: true,
   TELEMETRY_RETENTION_DAYS: 90,
   ORDER_RETENTION_DAYS: 1095,
@@ -135,4 +145,30 @@ export function makeTelemetry(db: Database.Database, overrides: Partial<{ enable
   const lines: string[] = [];
   const telemetry = new TelemetryService({ db, enabled: overrides.enabled ?? true, retentionDays: 90, out: l => lines.push(l) });
   return { telemetry, lines };
+}
+
+export const ADMIN_TEST_PASSWORD = 'correct horse battery staple';
+
+/** A configured admin area on the given DB: the deps for `createApp({ admin })`, plus the credentials to sign in with. */
+export function makeAdmin(db: Database.Database, overrides: Partial<AdminDeps> = {}) {
+  const secret = generateTotpSecret();
+  const auth = new AdminAuthService({
+    db,
+    passwordHash: hashPassword(ADMIN_TEST_PASSWORD),
+    totpSecret: secret,
+    idleMinutes: 30,
+    maxHours: 12,
+  });
+  const deps: AdminDeps = {
+    auth,
+    readDb: db,
+    ctx: { tz: 'America/Los_Angeles', paypalEnv: 'sandbox', tiers: rules.tiers.paystub, now: () => new Date() },
+    siteOrigins: ['https://paystubissa.com'],
+    secureCookie: false,
+    idleMinutes: 30,
+    webhookConfigured: true,
+    maxHours: 12,
+    ...overrides,
+  };
+  return { deps, auth, password: ADMIN_TEST_PASSWORD, secret, codeNow: () => totpAt(secret, Date.now()) };
 }

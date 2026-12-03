@@ -36,8 +36,9 @@ export interface TelemetryServiceDeps {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Only payment milestones are persisted; intake bookkeeping (20xx) is stdout only. */
+/** Only payment milestones (21xx) are persisted; intake (20xx) and admin (22xx) lines are stdout only. */
 const PERSISTED_SERVER_CODE_MIN = 2100;
+const PERSISTED_SERVER_CODE_MAX = 2199;
 const USER_AGENT_MAX = 256;
 const DEFAULT_MAX_ROWS = 2_000_000;
 /** How many accepted batches between opportunistic prunes (the daily timer is the backstop). */
@@ -110,7 +111,7 @@ export class TelemetryService {
    */
   log(site: SiteCode, props?: Props, ids: TelemetryIds = {}): void {
     this.out(formatLine(site, props), site.level);
-    if (!this.deps.enabled || site.code < PERSISTED_SERVER_CODE_MIN) return;
+    if (!this.deps.enabled || site.code < PERSISTED_SERVER_CODE_MIN || site.code > PERSISTED_SERVER_CODE_MAX) return;
     const ts = this.now().toISOString();
     try {
       this.insert.run({

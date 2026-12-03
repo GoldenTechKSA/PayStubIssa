@@ -14,6 +14,12 @@ describe('scrubProps', () => {
     expect(removed).toEqual([]);
   });
 
+  it('keeps the template key', () => {
+    const { props, removed } = scrubProps({ templateKey: 'template-simple' });
+    expect(props).toEqual({ templateKey: 'template-simple' });
+    expect(removed).toEqual([]);
+  });
+
   it('redacts SSN, EIN and long digit runs inside strings', () => {
     const { props, removed } = scrubProps({ message: 'ssn 123-45-6789 ein 12-3456789 card 4111111111111111' });
     expect(props?.message).toBe(`ssn ${REDACTED} ein ${REDACTED} card ${REDACTED}`);

@@ -15,7 +15,7 @@ describe('HTTP API', () => {
     const { app } = boot();
     const res = await request(app).get('/api/health');
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ ok: true, env: 'test', paypalEnv: 'sandbox' });
+    expect(res.body).toMatchObject({ ok: true, env: 'test', paypalEnv: 'sandbox', admin: false });
   });
 
   it('GET /api/payments/config exposes only public settings', async () => {
@@ -80,6 +80,18 @@ describe('HTTP API', () => {
     const forged = await request(app).post('/api/payments/unlock/verify').send({ token: captured.body.token + 'x' });
     expect(forged.status).toBe(401);
     expect(forged.body.error.code).toBe('TOKEN_INVALID');
+  });
+
+  it('accepts a template key in the order meta and refuses a malformed one', async () => {
+    const { app } = boot();
+    const bad = await request(app)
+      .post('/api/payments/orders')
+      .send({ items: [{ type: 'paystub', qty: 1 }], meta: { templateKey: 'Bad Key!' } });
+    expect(bad.status).toBe(400);
+    const ok = await request(app)
+      .post('/api/payments/orders')
+      .send({ items: [{ type: 'paystub', qty: 1 }], meta: { templateKey: 'template-simple' } });
+    expect(ok.status).toBe(201);
   });
 
   it('rejects a malformed fingerprint with VALIDATION', async () => {

@@ -3,6 +3,7 @@ import helmet from 'helmet';
 import type { Config } from './config';
 import { HttpError } from './lib/errors';
 import type { OrderService } from './services/orders';
+import { adminRouter, type AdminDeps } from './routes/admin';
 import { paymentsRouter } from './routes/payments';
 import { telemetryRouter } from './routes/telemetry';
 import { webhookRouter } from './routes/webhook';
@@ -14,9 +15,11 @@ export interface AppDeps {
   orders: OrderService;
   telemetry: TelemetryService;
   webhooks: WebhookService;
+  /** The private admin area; null (or left out) means every /api/admin path is a 404. */
+  admin?: AdminDeps | null;
 }
 
-export function createApp({ config, orders, telemetry, webhooks }: AppDeps): express.Express {
+export function createApp({ config, orders, telemetry, webhooks, admin = null }: AppDeps): express.Express {
   const app = express();
   const startedAt = Date.now();
 
@@ -32,6 +35,9 @@ export function createApp({ config, orders, telemetry, webhooks }: AppDeps): exp
   // reads it as text; it also has to sit ahead of the payments router and its rate limit.
   app.use('/api/payments/webhook', webhookRouter(webhooks, telemetry));
 
+  // The admin router keeps its own parser, limiters and headers, so it sits ahead of the app-wide one too.
+  app.use('/api/admin', adminRouter(admin));
+
   app.use(express.json({ limit: '16kb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -40,6 +46,7 @@ export function createApp({ config, orders, telemetry, webhooks }: AppDeps): exp
       env: config.NODE_ENV,
       paypalEnv: config.PAYPAL_ENV,
       webhook: webhooks.configured,
+      admin: admin !== null,
       uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
       time: new Date().toISOString(),
     });

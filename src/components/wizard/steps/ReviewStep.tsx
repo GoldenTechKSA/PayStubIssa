@@ -23,6 +23,7 @@ import { usePrice } from "contexts/price-context";
 import { paymentsApi, unlockStorage, centsToDollars, PaymentsApiError, type CapturedOrder, type Quote } from "services/payments-api";
 import { ATTESTATION_TEXT, CORE_DISCLAIMER, FINAL_ONCE_PAID, FRAUD_WARNING, POLICIES_VERSION } from "constants/business-info";
 import { telemetry } from "../../../services/telemetry-service";
+import { templateKeyOf } from "../../../utils/template-key";
 import { T } from "../../../telemetry/codes";
 import TemplateManager from "../../../templates/components/templatemanager";
 import { FitPage } from "../FitPage";
@@ -268,6 +269,7 @@ const ReviewStep: React.FC<StepProps> = ({ onBack, onEdit, frozen = false, payme
       currency: result.quote.currency,
       stubCount: paidQty,
       templateId: appSettings.templateId ?? null,
+      templateKey: templateKeyOf(appSettings.configPath),
     });
   };
 
@@ -289,7 +291,7 @@ const ReviewStep: React.FC<StepProps> = ({ onBack, onEdit, frozen = false, payme
       const fingerprint = beginCheckout();
       const created = await paymentsApi.createOrder(
         cart,
-        { attestedAt: attestedAt ?? undefined, templateId: appSettings.templateId, termsVersion: POLICIES_VERSION },
+        { attestedAt: attestedAt ?? undefined, templateId: appSettings.templateId, templateKey: templateKeyOf(appSettings.configPath) ?? undefined, termsVersion: POLICIES_VERSION },
         fingerprint,
       );
       if (!created.completed) throw new PaymentsApiError("This code could not be applied. Please try again.", "NOT_COMPLETED", 502);
@@ -581,7 +583,7 @@ const ReviewStep: React.FC<StepProps> = ({ onBack, onEdit, frozen = false, payme
                         <PayPal
                           cart={cart}
                           getFingerprint={beginCheckout}
-                          meta={{ attestedAt: attestedAt ?? undefined, templateId: appSettings.templateId, termsVersion: POLICIES_VERSION }}
+                          meta={{ attestedAt: attestedAt ?? undefined, templateId: appSettings.templateId, templateKey: templateKeyOf(appSettings.configPath) ?? undefined, termsVersion: POLICIES_VERSION }}
                           onPaymentSuccess={handlePaymentSuccess}
                           onPaymentError={handlePaymentError}
                         />

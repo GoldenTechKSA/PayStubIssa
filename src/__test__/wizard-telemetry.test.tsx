@@ -37,4 +37,37 @@ describe('wizard telemetry', () => {
     await userEvent.click(screen.getByText('Company'));
     expect(emit).toHaveBeenCalledWith(T.WIZARD_STEP_JUMPED, { from: 1, to: 0 });
   });
+
+  describe('template step', () => {
+    let realFetch: any;
+    beforeEach(() => {
+      (globalThis as any).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+      realFetch = (globalThis as any).fetch;
+      (globalThis as any).fetch = jest.fn(async () => ({
+        json: async () => [{ title: 'Simple', description: 'd', imageFile: '/i.png', configFile: '/configs/template-simple/paystub-config.xml' }],
+      }));
+    });
+    afterEach(() => { (globalThis as any).fetch = realFetch; });
+
+    const toTemplateStep = async () => {
+      renderWithApp(<PaystubWizard />);
+      for (const label of [/^continue$/i, /^continue$/i, /^continue$/i, /choose a template/i]) {
+        await userEvent.click(screen.getByRole('button', { name: label }));
+      }
+      expect(emit).toHaveBeenCalledWith(T.WIZARD_STEP_VIEWED, { step: 4, name: 'Template' });
+    };
+
+    it('reports a chosen template by position and by name', async () => {
+      await toTemplateStep();
+      await userEvent.click(await screen.findByRole('button', { name: /simple/i }));
+      expect(emit).toHaveBeenCalledWith(T.TEMPLATE_SELECTED, { templateId: 0, templateKey: 'template-simple' });
+    });
+
+    it('confirms the template once when the step is completed, even with no card clicked', async () => {
+      await toTemplateStep();
+      await userEvent.click(screen.getByRole('button', { name: /continue to review/i }));
+      expect(emit).toHaveBeenCalledWith(T.TEMPLATE_CONFIRMED, { templateKey: 'template-simple' });
+      expect(emit.mock.calls.filter((c: any[]) => c[0] === T.TEMPLATE_CONFIRMED)).toHaveLength(1);
+    });
+  });
 });
