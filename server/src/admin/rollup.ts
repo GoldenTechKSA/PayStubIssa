@@ -32,6 +32,13 @@ export const MIN_SOURCE_VISITORS = 3;
 const OPEN_SOURCES: readonly string[] = ['direct', 'unknown'];
 /** admin_state key: the largest event ts a prune has deleted. Days starting at or before it are partly gone. */
 export const PRUNED_THROUGH_KEY = 'telemetry_pruned_through';
+/**
+ * Metrics the once-a-minute flush adds to (telemetry intake counters, see request-stats.ts). The day rewrite never deletes or
+ * writes them, and the freeze and watermark rules do not apply: they are not derived from raw events.
+ */
+export const INTAKE_REJECTED_METRIC = 'telemetry_batches_rejected';
+export const INTAKE_SCRUBBED_METRIC = 'telemetry_scrubbed';
+export const ADDITIVE_METRICS: readonly string[] = [INTAKE_REJECTED_METRIC, INTAKE_SCRUBBED_METRIC];
 const MIN_GAP_MS = 60 * 60 * 1000;
 const RECOMPUTE_DAYS = 3;
 const DAY_MS = 86400000;
@@ -440,10 +447,10 @@ export class RollupService {
     const from = dayStartUtc(day, tz);
     const to = dayStartUtc(addDays(day, 1), tz);
     const rows = this.statsFor(from, to);
-    const del = db.prepare('DELETE FROM daily_stats WHERE day = ?');
+    const del = db.prepare(`DELETE FROM daily_stats WHERE day = ? AND metric NOT IN (${ADDITIVE_METRICS.map(() => '?').join(',')})`);
     const ins = db.prepare('INSERT INTO daily_stats (day, metric, dim, value) VALUES (?, ?, ?, ?)');
     db.transaction(() => {
-      del.run(day);
+      del.run(day, ...ADDITIVE_METRICS);
       for (const [metric, dim, value] of rows) ins.run(day, metric, dim, value);
     })();
   }

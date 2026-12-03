@@ -7,10 +7,11 @@ import { BadCursorError, listOrders, orderDetail, ordersCsv } from '../admin/met
 import { funnelSummary } from '../admin/metrics/funnel';
 import { RangeTooLargeError } from '../admin/rollup';
 import { overview } from '../admin/metrics/overview';
+import { operationsSummary } from '../admin/metrics/operations';
 import { salesSummary } from '../admin/metrics/sales';
 import { DEVICE_FILTERS, ROLLUP_RANGES, SOURCE_FILTER_RE, visitorsSummary, type VisitFilter } from '../admin/metrics/visitors';
 import type { Device } from '../admin/visit-classify';
-import { ORDER_FILTERS, type OrderFilter } from '../admin/types';
+import { OPS_RANGES, ORDER_FILTERS, type OpsRange, type OrderFilter } from '../admin/types';
 import { RANGE_KEYS, type RangeKey } from '../admin/time';
 import { HttpError } from '../lib/errors';
 import { orderIdParam } from './schemas';
@@ -39,6 +40,8 @@ export interface AdminDeps {
   webhookConfigured: boolean;
   /** Absolute session lifetime, which is also the cookie's Max-Age. */
   maxHours: number;
+  /** The configured database file, for the Operations page's size and disk figures; none = unknown (in memory). */
+  databasePath?: string;
   /** Test-only hook: routes mounted behind the sign-in guard. Real routes live in this file. */
   extraRoutes?: (router: express.Router) => void;
 }
@@ -181,7 +184,13 @@ export function adminRouter(deps: AdminDeps | null): express.Router {
   });
 
   router.get('/overview', (req, res) => {
-    res.json(overview(deps.readDb, deps.ctx, rangeOf(req.query.range ?? '30d'), { webhookConfigured: deps.webhookConfigured, audit: auth.recentAudit(200) }));
+    res.json(overview(deps.readDb, deps.ctx, rangeOf(req.query.range ?? '30d'), { webhookConfigured: deps.webhookConfigured, audit: auth.recentAudit(200), databasePath: deps.databasePath }));
+  });
+
+  router.get('/operations', (req, res) => {
+    const raw = req.query.range ?? '24h';
+    if (typeof raw !== 'string' || !OPS_RANGES.includes(raw as OpsRange)) throw new HttpError(400, 'BAD_RANGE', 'Unknown range.');
+    res.json(operationsSummary(deps.readDb, deps.ctx, raw as OpsRange, { webhookConfigured: deps.webhookConfigured, audit: auth.recentAudit(20), databasePath: deps.databasePath }));
   });
 
   router.get('/orders', (req, res) => {

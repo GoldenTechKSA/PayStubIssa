@@ -63,7 +63,7 @@ export function overview(
   db: Database.Database,
   ctx: AdminCtx,
   range: RangeKey,
-  extra: { webhookConfigured: boolean; audit: AuditRow[] },
+  extra: { webhookConfigured: boolean; audit: AuditRow[]; databasePath?: string },
 ): OverviewResponse {
   const sales = salesSummary(db, ctx, range);
   const { visitors, funnel, buyers, visitorCount, buyersBySource, tooManyVisits } = visitorFigures(db, ctx, range);

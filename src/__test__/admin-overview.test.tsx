@@ -200,12 +200,21 @@ describe('Overview page', () => {
     expect(rows[3]).toEqual(['Nov 3', formatCents(2000), '—']);
   });
 
-  it('shows an item for a section without a page as plain text', async () => {
+  it('links an item of the operations section to the Operations page', async () => {
     serve({ ...FIXTURE, attention: [{ level: 'warning', key: 'o', text: 'Ops thing', link: { section: 'operations' } }] });
     renderAt('/admin');
-    expect(await screen.findByText('Ops thing')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Ops thing' })).toBeNull();
+    expect((await screen.findByRole('link', { name: 'Ops thing' })).getAttribute('href')).toBe('/admin/operations');
   });
+
+  it.each(['billing', '../../privacy', 'orders/../../x', '__proto__', 'constructor'])(
+    'shows an item with the unexpected section %p as plain text, with no link',
+    async section => {
+      serve({ ...FIXTURE, attention: [{ level: 'warning', key: 'x', text: 'Odd thing', link: { section: section as any } }] });
+      renderAt('/admin');
+      expect(await screen.findByText('Odd thing')).toBeTruthy();
+      expect(screen.queryByRole('link', { name: 'Odd thing' })).toBeNull();
+    },
+  );
 
   it('shows an inline error with Try again when the fetch fails', async () => {
     serve({ error: { code: 'ADMIN_ERROR', message: 'Boom' } }, 500);
@@ -243,6 +252,24 @@ describe('TrendChart', () => {
     expect(document.querySelector('.MuiChartsLegend-root')).toBeNull();
     rerender(<TrendChart width={600} series={[{ label: 'Revenue', points: pts }, { label: 'Previous period', points: prev, muted: true }]} format={fmt} />);
     expect(document.querySelector('.MuiChartsLegend-root')).not.toBeNull();
+  });
+
+  it('says "by day" and "Day" for day callers, and "by hour" and "Hour" with unit hour and its own labels', () => {
+    const { unmount } = render(<TrendChart width={600} series={[{ label: 'Revenue', points: pts }]} format={fmt} />);
+    const dayTable = screen.getByRole('table', { name: 'Revenue by day' });
+    expect(within(dayTable).getAllByRole('columnheader')[0].textContent).toBe('Day');
+    unmount();
+    const hours = [{ day: '2026-12-03T07:00:00.000Z', value: 1 }, { day: '2026-12-03T08:00:00.000Z', value: 2 }];
+    render(<TrendChart width={600} unit="hour" labelOf={k => `H:${k.slice(11, 13)}`} series={[{ label: 'Errors', points: hours }]} format={fmt} />);
+    const hourTable = screen.getByRole('table', { name: 'Errors by hour' });
+    expect(within(hourTable).getAllByRole('columnheader')[0].textContent).toBe('Hour');
+    expect(within(hourTable).getByText('H:08')).toBeTruthy();
+    expect(screen.getByRole('img', { name: /H:07 to H:08/ })).toBeTruthy();
+  });
+
+  it('names the year in the text alternative of a day chart that spans two years', () => {
+    render(<TrendChart width={600} series={[{ label: 'Revenue', points: [{ day: '2026-12-30', value: 1 }, { day: '2027-01-02', value: 2 }] }]} format={fmt} />);
+    expect(screen.getByRole('img', { name: /Revenue, Dec 30, 2026 to Jan 2, 2027, total/ })).toBeTruthy();
   });
 
   it('lists the previous-period figure per day and a dash where there is none', () => {

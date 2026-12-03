@@ -79,7 +79,8 @@ describe('admin area', () => {
     expect(screen.getByRole('link', { name: 'Sales' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Orders' })).toBeTruthy();
     expect(screen.getByText('Sign out')).toBeTruthy();
-    expect(screen.getByText(/Coming in stage 3/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Operations' }).getAttribute('href')).toBe('/admin/operations');
+    expect(screen.queryByText(/Coming in stage 3/)).toBeNull();
     expect(window.localStorage.getItem(OPTOUT_KEY)).toBeTruthy();
   });
 

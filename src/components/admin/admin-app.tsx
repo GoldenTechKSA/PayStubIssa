@@ -10,6 +10,7 @@ import VisitorsPage from './visitors-page';
 import FunnelPage from './funnel-page';
 import OrdersPage from './orders-page';
 import OrderPage from './order-page';
+import OperationsPage from './operations-page';
 
 function Gate() {
   const { status } = useAdminAuth();
@@ -25,6 +26,7 @@ function Gate() {
         <Route path="sales" element={<SalesPage />} />
         <Route path="visitors" element={<VisitorsPage />} />
         <Route path="funnel" element={<FunnelPage />} />
+        <Route path="operations" element={<OperationsPage />} />
         <Route path="orders" element={<OrdersPage />} />
         <Route path="orders/:id" element={<OrderPage />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />

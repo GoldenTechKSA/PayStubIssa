@@ -204,6 +204,7 @@ Layout follows the approved mockup. Content per section and where it comes from:
 | Warning | A correction code expiring unused within 3 days |
 | Warning | Five or more failed admin sign-ins in 24 hours, or any lockout in the last 7 days |
 | Warning | Disk over 80% used (stage 3) |
+| Warning | Server restarts (stage 3; as built: 4 or more restart events in 24 hours, where starts within 5 minutes of an event's first start count as one event) |
 
 Items link to the section or order that explains them. There is no "dismiss": an item leaves when its rule stops matching.
 

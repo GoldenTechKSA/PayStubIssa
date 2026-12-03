@@ -9,11 +9,8 @@ const LINKS = [
   { to: '/admin/visitors', label: 'Visitors', end: false },
   { to: '/admin/funnel', label: 'Funnel', end: false },
   { to: '/admin/orders', label: 'Orders', end: false },
+  { to: '/admin/operations', label: 'Operations', end: false },
 ];
-const SOON = [
-  { label: 'Operations', note: 'Coming in stage 3' },
-];
-
 const itemSx = { px: 1.5, py: 1, borderRadius: 1, whiteSpace: 'nowrap', textDecoration: 'none' } as const;
 
 /** Left navigation on wide screens; the same nav becomes a scrolling top bar under `md`. */
@@ -38,14 +35,6 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             sx={{ ...itemSx, color: 'text.primary', '&.active': { bgcolor: 'action.selected', fontWeight: 600 } }}
           >
             {l.label}
-          </Box>
-        ))}
-        {SOON.map(s => (
-          <Box key={s.label} aria-disabled="true" sx={{ ...itemSx, color: 'text.disabled' }}>
-            {s.label}
-            <Typography variant="caption" component="span" sx={{ display: { xs: 'inline', md: 'block' }, ml: { xs: 0.5, md: 0 } }}>
-              {s.note}
-            </Typography>
           </Box>
         ))}
         <Box sx={{ flexGrow: 1 }} />

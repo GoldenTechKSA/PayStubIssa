@@ -38,11 +38,12 @@ export const ACCESSIBILITY_EMAIL = `accessibility@${SITE_DOMAIN}`;
 export const POLICIES_LAST_UPDATED = 'December 3, 2026';
 
 /**
- * Machine-readable version of the policies above (the ISO date of POLICIES_LAST_UPDATED). It is
+ * Machine-readable version of the policies above (the ISO date of POLICIES_LAST_UPDATED, plus a
+ * ".2", ".3" ... suffix for a second revision on the same day; at most 32 characters). It is
  * recorded with every order next to the attestation time, so each purchase shows which Terms
  * the customer agreed to.
  */
-export const POLICIES_VERSION = '2026-12-03';
+export const POLICIES_VERSION = '2026-12-03.2';
 
 /** Window, in days, of the satisfaction guarantee. Terms and FAQ must agree. */
 export const REFUND_WINDOW_DAYS = 30;

@@ -10,6 +10,7 @@
  * serialized in-process.
  */
 import type Database from 'better-sqlite3';
+import { recordJob } from '../admin/job-runs';
 import type { OrderRow, OrderStatus } from '../db';
 import { conflict, notFound, paymentRequired, badGateway, badRequest, unauthorized } from '../lib/errors';
 import { issueUnlockToken, verifyUnlockToken, TokenError, type IssuedToken, type VerifiedUnlock } from '../lib/token';
@@ -259,7 +260,9 @@ export class OrderService {
     const cutoff = new Date(this.now().getTime() - days * DAY_MS).toISOString();
     this.deps.db.prepare('DELETE FROM correction_codes WHERE expires_at < ?').run(cutoff);
     this.deps.db.prepare('DELETE FROM paypal_webhook_events WHERE received_at < ?').run(cutoff);
-    return this.deps.db.prepare('DELETE FROM orders WHERE created_at < ?').run(cutoff).changes;
+    const deleted = this.deps.db.prepare('DELETE FROM orders WHERE created_at < ?').run(cutoff).changes;
+    recordJob(this.deps.db, 'orders_prune', `${deleted} orders deleted`, this.now());
+    return deleted;
   }
 
   /** Prune now and once a day after that. The timer never keeps the process alive. */

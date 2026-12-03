@@ -4,6 +4,8 @@ import { createPayPalClient } from './services/paypal';
 import { OrderService } from './services/orders';
 import { TelemetryService } from './services/telemetry';
 import { RollupService, startHourlyRollup } from './admin/rollup';
+import { recordProcessStart, withRollupMarker } from './admin/job-runs';
+import { RequestStats } from './admin/request-stats';
 import { WebhookService } from './services/webhooks';
 import { wireAdmin } from './admin/wire';
 import { createApp } from './app';
@@ -47,9 +49,10 @@ function main(): void {
     paypalEnv: config.PAYPAL_ENV,
     retentionDays: config.TELEMETRY_RETENTION_DAYS,
   });
+  const markedRollup = withRollupMarker(rollup, db);
   const telemetry = new TelemetryService({
     db,
-    beforePrune: () => rollup.run(),
+    beforePrune: () => markedRollup.run(),
     enabled: config.TELEMETRY_ENABLED,
     retentionDays: config.TELEMETRY_RETENTION_DAYS,
     maxRows: config.TELEMETRY_MAX_ROWS,
@@ -64,11 +67,20 @@ function main(): void {
   const adminWiring = wireAdmin(config, db, telemetry);
   const admin = adminWiring?.deps ?? null;
 
-  const app = createApp({ config, orders, telemetry, webhooks, admin });
+  recordProcessStart(db);
+  const requestStats = new RequestStats({
+    db,
+    tz: config.ADMIN_TIMEZONE,
+    takeIntake: () => telemetry.takeIntakeCounts(),
+    returnIntake: c => telemetry.returnIntakeCounts(c),
+  });
+
+  const app = createApp({ config, orders, telemetry, webhooks, admin, requestStats });
   let stopRollup: (() => void) | null = null;
   const server = app.listen(config.PORT, config.HOST, () => {
     telemetry.startPruneTimer();
-    stopRollup = startHourlyRollup(rollup);
+    stopRollup = startHourlyRollup(markedRollup);
+    requestStats.start();
     orders.startPruneTimer();
     console.log(
       `[api] listening on http://${config.HOST}:${config.PORT} ` +
@@ -81,7 +93,9 @@ function main(): void {
     telemetry.stopPruneTimer();
     stopRollup?.();
     orders.stopPruneTimer();
+    requestStats.stop(); // saves the last minute now (a stuck connection can hold the close for seconds) ...
     server.close(() => {
+      requestStats.stop(); // ... and again for the requests that finished while the server drained
       adminWiring?.stop();
       db.close();
       process.exit(0);

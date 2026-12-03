@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import helmet from 'helmet';
 import type { Config } from './config';
 import { HttpError } from './lib/errors';
+import type { RequestStats } from './admin/request-stats';
 import type { OrderService } from './services/orders';
 import { adminRouter, type AdminDeps } from './routes/admin';
 import { paymentsRouter } from './routes/payments';
@@ -17,14 +18,18 @@ export interface AppDeps {
   webhooks: WebhookService;
   /** The private admin area; null (or left out) means every /api/admin path is a 404. */
   admin?: AdminDeps | null;
+  /** Aggregate request timing; left out means requests are not measured. */
+  requestStats?: RequestStats;
 }
 
-export function createApp({ config, orders, telemetry, webhooks, admin = null }: AppDeps): express.Express {
+export function createApp({ config, orders, telemetry, webhooks, admin = null, requestStats }: AppDeps): express.Express {
   const app = express();
   const startedAt = Date.now();
 
   app.set('trust proxy', config.TRUST_PROXY);
   app.disable('x-powered-by');
+  // First of all, so every route below is measured; it reads no body (the webhook's stays untouched) and cannot fail a request.
+  if (requestStats) app.use(requestStats.middleware());
   app.use(helmet());
 
   // Telemetry owns its parsers (bigger bodies, text/plain beacons), so it is mounted
@@ -55,6 +60,7 @@ export function createApp({ config, orders, telemetry, webhooks, admin = null }:
   app.use('/api/payments', paymentsRouter(config, orders, telemetry));
 
   app.use((_req, res) => {
+    res.locals.unmatchedRoute = true; // request timing files this under `unmatched`, whatever route matched earlier
     res.status(404).json({ error: { code: 'NOT_FOUND', message: 'No such endpoint' } });
   });
 

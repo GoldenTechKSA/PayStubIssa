@@ -3,6 +3,7 @@ import { S, formatLine, type Level, type SiteCode } from '../telemetry/codes';
 import { deviceOf, isBotUa, sourceOf } from '../admin/visit-classify';
 import { PRUNED_THROUGH_KEY } from '../admin/rollup';
 import { localDay } from '../admin/time';
+import { recordJob } from '../admin/job-runs';
 import { scrubProps, type Props } from '../telemetry/scrub';
 
 export interface TelemetryIds {
@@ -75,6 +76,7 @@ export class TelemetryService {
   private readonly insertMany: Database.Transaction<(rows: InsertRow[], visits: VisitRow[]) => void>;
   private pruneTimer: NodeJS.Timeout | null = null;
   private batchesSincePrune = 0;
+  private intake = { batchesRejected: 0, scrubbed: 0 };
 
   constructor(private readonly deps: TelemetryServiceDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -173,6 +175,9 @@ export class TelemetryService {
    */
   log(site: SiteCode, props?: Props, ids: TelemetryIds = {}): void {
     this.out(formatLine(site, props), site.level);
+    // Counts only (never keys or values); the minute flush in request-stats.ts moves them into daily_stats.
+    if (site.code === S.TELEMETRY_BATCH_REJECTED.code) this.intake.batchesRejected += 1;
+    else if (site.code === S.TELEMETRY_SCRUBBED.code) this.intake.scrubbed += 1;
     if (!this.deps.enabled || site.code < PERSISTED_SERVER_CODE_MIN || site.code > PERSISTED_SERVER_CODE_MAX) return;
     const ts = this.now().toISOString();
     try {
@@ -193,6 +198,19 @@ export class TelemetryService {
       // never turn into a failed checkout. The stdout line above already carries the fact.
       console.error(`[telemetry] could not persist ${formatLine(site)}:`, err);
     }
+  }
+
+  /** Hands over the intake counts ([2002] rejected batches, [2003] scrubbed batches) and starts again from zero. */
+  takeIntakeCounts(): { batchesRejected: number; scrubbed: number } {
+    const taken = this.intake;
+    this.intake = { batchesRejected: 0, scrubbed: 0 };
+    return taken;
+  }
+
+  /** Puts counts back (a flush that could not write them). */
+  returnIntakeCounts(c: { batchesRejected: number; scrubbed: number }): void {
+    this.intake.batchesRejected += c.batchesRejected;
+    this.intake.scrubbed += c.scrubbed;
   }
 
   /** Delete rows received more than `retentionDays` ago. Returns the number deleted. */
@@ -232,6 +250,7 @@ export class TelemetryService {
       console.error('[telemetry] prune failed:', err instanceof Error ? err.message : 'unknown error');
       return 0;
     }
+    recordJob(db, 'telemetry_prune', `${byAge + byCount} rows deleted`, this.now());
     return byAge + byCount;
   }
 

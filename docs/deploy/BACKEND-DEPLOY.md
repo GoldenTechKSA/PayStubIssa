@@ -254,6 +254,16 @@ running, wait for the window to pass or sign in from a network you used in the l
 The failures are counted from the `admin_audit` table, so restarting the API does not clear a lock. If you
 have lost the authenticator or the password, run step 2 and 4 again.
 
+## Operations page and restarts
+
+The first start of the operations release adds four small tables (migrations 8 and 9, instant) and
+begins recording request timing; the Operations page fills from then on and the first minutes are empty.
+Every deploy and every `pm2 reload` is one restart: the API records a row in `process_starts` each time it
+boots, and the Operations page shows it. That is normal. The "Needs attention" restart warning appears only
+when the last 24 hours hold **four or more separate restart events**; starts within 5 minutes of the
+first start of a group count as one event, so a deploy that retries does not raise it. As ever, run
+`pm2` and `node scripts/query.js` as the deploy user, never root.
+
 ## Troubleshooting
 
 - **`/api/health` is 503** — Node is not listening on the port. `pm2 status`,
