@@ -2,7 +2,9 @@ import type Database from 'better-sqlite3';
 import type { OrderRow } from '../../db';
 import type { AdminCtx } from '../../routes/admin';
 import { capturedOf, factsOf, isPaid, stateOf } from '../order-facts';
+import { DEVICES } from '../rollup';
 import { rangeBounds, type RangeKey } from '../time';
+import { sourceLabel, type Device } from '../visit-classify';
 import type { OrderDetailResponse, OrderFilter, OrderListItem, OrdersListResponse, TimelineItem } from '../types';
 
 export type { OrderFilter };
@@ -162,7 +164,8 @@ export function listOrders(
   return { items, nextCursor: rows.length > PAGE && last ? encodeCursor(last.created_at, last.id) : null };
 }
 
-function timelineFor(db: Database.Database, id: string): TimelineItem[] | null {
+/** The session an order's page reads from: the payment session wins; the PayPal-opened session is the fallback for an order never captured. */
+function sessionOfOrder(db: Database.Database, id: string): string | null {
   // The payment session wins; the PayPal-opened session is the fallback for an order never captured.
   const sessionOf = (code: number) =>
     db
@@ -172,18 +175,29 @@ function timelineFor(db: Database.Database, id: string): TimelineItem[] | null {
           ORDER BY ts DESC, id DESC LIMIT 1`,
       )
       .get(code, id) as { sid: string } | undefined;
-  const session = sessionOf(2102) ?? sessionOf(1302);
-  if (!session) return null;
+  return (sessionOf(2102) ?? sessionOf(1302))?.sid ?? null;
+}
+
+function timelineFor(db: Database.Database, session: string | null): TimelineItem[] | null {
+  if (session === null) return null;
   const events = db
     .prepare('SELECT ts, code, name, props_json FROM telemetry_events WHERE session_id = ? ORDER BY ts, id LIMIT ?')
-    .all(session.sid, TIMELINE_MAX) as { ts: string; code: number; name: string; props_json: string | null }[];
+    .all(session, TIMELINE_MAX) as { ts: string; code: number; name: string; props_json: string | null }[];
   return events.length === 0 ? null : events.map(e => ({ at: e.ts, code: e.code, text: textOf(e.code, e.name, e.props_json) }));
+}
+
+/** Source and device of the session's visit; null without a visit row. Never the visitor's identity. */
+function cameFromOf(db: Database.Database, session: string | null): OrderDetailResponse['cameFrom'] {
+  if (session === null) return null;
+  const v = db.prepare('SELECT source, device FROM telemetry_visits WHERE session_id = ?').get(session) as { source: string; device: string } | undefined;
+  return v ? { sourceLabel: sourceLabel(v.source), device: DEVICES.includes(v.device) ? (v.device as Device) : 'unknown' } : null;
 }
 
 export function orderDetail(db: Database.Database, ctx: AdminCtx, id: string): OrderDetailResponse | null {
   const row = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as OrderRow | undefined;
   if (!row || (row.paypal_env !== ctx.paypalEnv && row.paypal_env !== 'none')) return null;
   const facts = factsOf(row);
+  const session = sessionOfOrder(db, id);
 
   const corrected = db.prepare('SELECT id FROM orders WHERE corrects_order_id = ? ORDER BY created_at, id').all(id) as { id: string }[];
   const codes = db
@@ -216,7 +230,8 @@ export function orderDetail(db: Database.Database, ctx: AdminCtx, id: string): O
     correctsOrderId: row.corrects_order_id,
     correctedByOrderIds: corrected.map(c => c.id),
     correctionCodes: codes.map(c => ({ code: c.code, createdAt: c.created_at, expiresAt: c.expires_at, usedAt: c.used_at })),
-    timeline: timelineFor(db, id),
+    timeline: timelineFor(db, session),
+    cameFrom: cameFromOf(db, session),
     webhookEvents: hooks.map(h => ({ at: h.received_at, eventType: h.event_type, outcome: h.outcome, cents: h.amount_cents })),
     correctionCommand: `node scripts/correction-code.js ${row.id}`,
   };

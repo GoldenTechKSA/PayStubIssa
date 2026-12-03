@@ -50,7 +50,7 @@ const dayString = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const dayMs = (day: string) => Date.parse(`${day}T00:00:00Z`);
 
 /** Calendar arithmetic on a 'YYYY-MM-DD' string (no time zone involved). */
-function addDays(day: string, n: number): string {
+export function addDays(day: string, n: number): string {
   return dayString(dayMs(day) + n * 86400000);
 }
 
@@ -62,6 +62,11 @@ function addMonths(day: string, n: number): string {
 
 export function localDay(iso: string, tz: string): string {
   return dayString(wallAsUtcMs(Date.parse(iso), tz));
+}
+
+/** Hour of the local day (0-23) of an instant. */
+export function localHour(iso: string, tz: string): number {
+  return new Date(wallAsUtcMs(Date.parse(iso), tz)).getUTCHours();
 }
 
 export function dayStartUtc(day: string, tz: string): string {

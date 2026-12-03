@@ -153,7 +153,20 @@ describe('salesSummary', () => {
     expect(by('template-simple')).toEqual({ templateKey: 'template-simple', paid: 2, confirmed: 3 });
     expect(by('template-modern')).toEqual({ templateKey: 'template-modern', paid: 0, confirmed: 1 });
     expect(by(null)).toEqual({ templateKey: null, paid: 1, confirmed: 0 });
-    for (const t of salesSummary(db, ctx, '12m').templates) expect(t.confirmed).toBeNull();
+  });
+
+  it('fills confirmed from the permanent totals for 12m and all, within the range', () => {
+    const db = fresh();
+    seedOrder(db, { meta: { templateKey: 'template-simple' } });
+    const put = db.prepare("INSERT INTO daily_stats (day, metric, dim, value) VALUES (?, 'template_confirmed', ?, ?)");
+    put.run('2026-11-10', 'template-simple', 4);
+    put.run('2026-12-02', 'template-simple', 2);
+    put.run('2026-12-02', 'template-modern', 1);
+    put.run('2025-01-05', 'template-simple', 9); // before the 12 months
+    db.prepare("INSERT INTO daily_stats (day, metric, dim, value) VALUES ('2026-12', 'visitors_month', '', 50)").run(); // not a day
+    const confirmed = (range: '12m' | 'all') => Object.fromEntries(salesSummary(db, ctx, range).templates.map(t => [t.templateKey, t.confirmed]));
+    expect(confirmed('12m')).toEqual({ 'template-simple': 6, 'template-modern': 1 });
+    expect(confirmed('all')).toEqual({ 'template-simple': 15, 'template-modern': 1 });
   });
 
   it('computes the dispute rate over the three full months before this one', () => {

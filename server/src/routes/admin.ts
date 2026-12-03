@@ -4,8 +4,11 @@ import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { ADMIN_PASSWORD_MAX, type AdminAuthService } from '../admin/auth-service';
 import { BadCursorError, listOrders, orderDetail, ordersCsv } from '../admin/metrics/orders';
+import { funnelSummary } from '../admin/metrics/funnel';
 import { overview } from '../admin/metrics/overview';
 import { salesSummary } from '../admin/metrics/sales';
+import { DEVICE_FILTERS, ROLLUP_RANGES, SOURCE_FILTER_RE, visitorsSummary, type VisitFilter } from '../admin/metrics/visitors';
+import type { Device } from '../admin/visit-classify';
 import { ORDER_FILTERS, type OrderFilter } from '../admin/types';
 import { RANGE_KEYS, type RangeKey } from '../admin/time';
 import { HttpError } from '../lib/errors';
@@ -134,6 +137,36 @@ export function adminRouter(deps: AdminDeps | null): express.Router {
     if (typeof raw !== 'string' || !RANGE_KEYS.includes(raw as RangeKey)) throw new HttpError(400, 'BAD_RANGE', 'Unknown range.');
     return raw as RangeKey;
   };
+
+  /** The device and source filters of the Visitors and Funnel pages: fixed vocabulary or a fixed alphabet, else 400. */
+  const visitFilterOf = (query: Request['query']): VisitFilter => {
+    const { device, source } = query;
+    const filter: VisitFilter = {};
+    if (device !== undefined) {
+      if (typeof device !== 'string' || !DEVICE_FILTERS.includes(device as Device)) throw new HttpError(400, 'BAD_FILTER', 'Unknown device.');
+      filter.device = device as Device;
+    }
+    if (source !== undefined) {
+      if (typeof source !== 'string' || !SOURCE_FILTER_RE.test(source)) throw new HttpError(400, 'BAD_FILTER', 'Unknown source.');
+      filter.source = source;
+    }
+    return filter;
+  };
+  const filtered = (f: VisitFilter) => f.device !== undefined || f.source !== undefined;
+
+  router.get('/visitors', (req, res) => {
+    const range = rangeOf(req.query.range ?? '30d');
+    const filter = visitFilterOf(req.query);
+    if (ROLLUP_RANGES.includes(range) && filtered(filter)) throw new HttpError(400, 'FILTER_NEEDS_RAW', 'Filters need a range of 90 days or less.');
+    res.json(visitorsSummary(deps.readDb, deps.ctx, range, filter));
+  });
+
+  router.get('/funnel', (req, res) => {
+    const range = rangeOf(req.query.range ?? '30d');
+    if (range !== '7d' && range !== '30d' && range !== '90d') throw new HttpError(400, 'BAD_RANGE', 'The funnel needs a range of 7d, 30d or 90d.');
+    const filter = visitFilterOf(req.query);
+    res.json(funnelSummary(deps.readDb, deps.ctx, range, filter, req.query.compare === '1'));
+  });
 
   router.get('/overview', (req, res) => {
     res.json(overview(deps.readDb, deps.ctx, rangeOf(req.query.range ?? '30d'), { webhookConfigured: deps.webhookConfigured, audit: auth.recentAudit(200) }));

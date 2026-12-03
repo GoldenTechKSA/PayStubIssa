@@ -17,7 +17,7 @@ export interface RollupDeps {
 
 /** The app's pages (src/constants/page-meta.ts); any other path is written as `other`. */
 export const KNOWN_ROUTES: readonly string[] = ['/', '/create', '/offers', '/aboutUsPage', '/FAQPage', '/contactUsPage', '/privacy', '/accessibility', '/terms'];
-const DEVICES: readonly string[] = ['phone', 'tablet', 'desktop', 'unknown'] satisfies readonly Device[];
+export const DEVICES: readonly string[] = ['phone', 'tablet', 'desktop', 'unknown'] satisfies readonly Device[];
 const SOURCE_RE = /^[a-z0-9:._-]{1,64}$/;
 const TEMPLATE_RE = /^template-[a-z0-9-]{1,56}$/;
 const SITE_CODE_RE = /^\d{4}$/;
@@ -44,10 +44,10 @@ const nextMonth = (month: string) => {
   return m === 12 ? `${y + 1}-01` : `${y}-${pad(m + 1)}`;
 };
 
-type Counter = Map<string, number>;
+export type Counter = Map<string, number>;
 const bump = (c: Counter, key: string, by = 1) => c.set(key, (c.get(key) ?? 0) + by);
 
-interface EventRow {
+export interface EventRow {
   session_id: string | null;
   visitor_id: string | null;
   ts: string;
@@ -58,7 +58,7 @@ interface EventRow {
   user_agent: string | null;
 }
 
-function propsOf(e: EventRow): Record<string, unknown> {
+export function propsOf(e: EventRow): Record<string, unknown> {
   if (!e.props_json) return {};
   try {
     const v = JSON.parse(e.props_json);
@@ -69,12 +69,12 @@ function propsOf(e: EventRow): Record<string, unknown> {
 }
 
 const pick = (value: unknown, allowed: readonly string[]) => (typeof value === 'string' && allowed.includes(value) ? value : 'other');
-const routeOf = (path: unknown) => {
+export const routeOf = (path: unknown) => {
   if (typeof path !== 'string') return 'other';
   const p = path.length > 1 ? path.replace(/\/+$/, '') : path;
   return pick(p, KNOWN_ROUTES);
 };
-const sourceDim = (s: string | undefined) => (s === undefined ? 'unknown' : SOURCE_RE.test(s) ? s : 'other');
+export const sourceDim = (s: string | undefined) => (s === undefined ? 'unknown' : SOURCE_RE.test(s) ? s : 'other');
 
 /** Keep the largest MAX_SOURCES keys (the open labels direct and unknown stay outside the cap); the rest are folded into `other`. */
 function capSources(c: Counter): Counter {
@@ -89,6 +89,189 @@ function capSources(c: Counter): Counter {
 
 /** Nearest-rank percentile of an ascending array. */
 const percentile = (sorted: number[], p: number) => sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
+
+export function botSessions(db: Database.Database, from: string, to: string): { bots: Set<string>; visits: Map<string, { source: string; device: string; landing: string | null }> } {
+  const inWindow = '(SELECT DISTINCT session_id FROM telemetry_events WHERE session_id IS NOT NULL AND ts >= @from AND ts < @to)';
+  const visits = new Map<string, { source: string; device: string; landing: string | null }>();
+  const bots = new Set<string>();
+  for (const v of db
+    .prepare(`SELECT session_id, source, device, landing_path, is_bot FROM telemetry_visits WHERE session_id IN ${inWindow}`)
+    .all({ from, to }) as { session_id: string; source: string; device: string; landing_path: string | null; is_bot: number }[]) {
+    visits.set(v.session_id, { source: v.source, device: v.device, landing: v.landing_path });
+    if (v.is_bot === 1) bots.add(v.session_id);
+  }
+  for (const r of db
+    .prepare(`SELECT DISTINCT session_id, user_agent FROM telemetry_events WHERE user_agent IS NOT NULL AND session_id IN ${inWindow}`)
+    .all({ from, to }) as { session_id: string; user_agent: string }[]) {
+    if (!visits.has(r.session_id) && isBotUa(r.user_agent)) bots.add(r.session_id);
+  }
+  return { bots, visits };
+}
+
+export interface WindowFilter {
+  device?: string;
+  source?: string;
+}
+
+/**
+ * Everything the roll-up and the admin's raw (90 days or less) views know about the window [from, to), before
+ * any privacy folding of rare sources: robots left out, orders counted once on the day they were captured.
+ * The roll-up writes these figures to `daily_stats`; the Visitors and Funnel pages compute them again
+ * from here, so a figure does not change when a range switches from raw events to totals.
+ */
+export function windowData(db: Database.Database, paypalEnv: string, from: string, to: string, filter: WindowFilter = {}) {
+  const { bots, visits } = botSessions(db, from, to);
+  const all = db
+    .prepare('SELECT session_id, visitor_id, ts, code, level, source, props_json, user_agent FROM telemetry_events WHERE ts >= ? AND ts < ? ORDER BY ts, id')
+    .all(from, to) as EventRow[];
+  const sourceOf = (sid: string | null) => (sid === null ? 'unknown' : sourceDim(visits.get(sid)?.source));
+  const deviceOf = (sid: string | null) => (sid === null ? 'unknown' : pick(visits.get(sid)?.device ?? 'unknown', DEVICES));
+  // A filter keeps only the sessions whose source and device match (a session with no visit row is `unknown` in both);
+  // an event with no session never matches one.
+  const filtered = filter.source !== undefined || filter.device !== undefined;
+  const passes = (src: string, dev: string) => (filter.source === undefined || filter.source === src) && (filter.device === undefined || filter.device === dev);
+  const events = all.filter(e =>
+    e.session_id === null ? !filtered && !isBotUa(e.user_agent) : !bots.has(e.session_id) && passes(sourceOf(e.session_id), deviceOf(e.session_id)),
+  );
+
+  const clientEvents = events.filter(e => e.source === 'client');
+  const sessions = new Set<string>();
+  const visitors = new Set<string>();
+  for (const e of clientEvents) {
+    if (e.session_id) sessions.add(e.session_id);
+    if (e.visitor_id) visitors.add(e.visitor_id);
+  }
+
+  // New = no earlier event of the visitor on record (history older than the raw data is unknown).
+  const earlier = db.prepare('SELECT 1 FROM telemetry_events WHERE visitor_id = ? AND ts < ? LIMIT 1');
+  let newVisitors = 0;
+  for (const v of visitors) if (!earlier.get(v, from)) newVisitors += 1;
+
+  const pageViews: Counter = new Map();
+  const pagesBySession = new Map<string, number>();
+  const enteredWizard = new Set<string>();
+  const stages = new Map<FunnelStage, Set<string>>(FUNNEL_STAGES.map(s => [s, new Set<string>()]));
+  const exits = new Map<string, number>();
+  const templates = new Map<string, Set<string>>();
+  const errors: Counter = new Map();
+  const loadMs: number[] = [];
+  let pdfOk = 0;
+  let pdfFailed = 0;
+
+  for (const s of sessions) stages.get('visited')!.add(s);
+  for (const e of events) {
+    const sid = e.session_id;
+    const p = propsOf(e);
+    if (e.source === 'client' && e.level === 'error') bump(errors, SITE_CODE_RE.test(String(e.code)) ? String(e.code) : 'other');
+    switch (e.code) {
+      case 1002:
+        bump(pageViews, routeOf(p.path));
+        if (sid) pagesBySession.set(sid, (pagesBySession.get(sid) ?? 0) + 1);
+        break;
+      case 1003:
+        if (typeof p.ms === 'number' && Number.isFinite(p.ms) && p.ms >= 0) loadMs.push(p.ms);
+        break;
+      case 1101:
+        if (sid) {
+          stages.get('started')!.add(sid);
+          enteredWizard.add(sid);
+        }
+        break;
+      case 1103:
+        if (sid && typeof p.step === 'number' && Number.isInteger(p.step) && p.step >= 0 && p.step <= 4) stages.get(`step${p.step + 1}` as FunnelStage)!.add(sid);
+        break;
+      case 1106:
+        if (sid) exits.set(sid, typeof p.lastStep === 'number' && Number.isInteger(p.lastStep) && p.lastStep >= 0 && p.lastStep <= 5 ? p.lastStep : -1);
+        break;
+      case 1202: {
+        const key = typeof p.templateKey === 'string' && TEMPLATE_RE.test(p.templateKey) ? p.templateKey : 'other';
+        if (sid) {
+          if (!templates.has(key)) templates.set(key, new Set());
+          templates.get(key)!.add(sid);
+        }
+        break;
+      }
+      case 1301:
+        if (sid && p.attested === true) stages.get('agreed')!.add(sid);
+        break;
+      case 1302:
+        if (sid) stages.get('paypal')!.add(sid);
+        break;
+      case 1401:
+        if (sid) stages.get('downloaded')!.add(sid);
+        break;
+      case 1403:
+        pdfOk += 1;
+        if (sid) stages.get('downloaded')!.add(sid);
+        break;
+      case 1404:
+        pdfFailed += 1;
+        break;
+    }
+  }
+
+  // Orders: the same definition as the admin Orders and Overview pages. A paid order (configured environment,
+  // not a correction) always counts once, on the local day it was captured, so a day's revenue by source adds up
+  // to its paid revenue. It is attributed to the session of its earliest [2102] (a replayed capture logs another,
+  // possibly on a later day); with no [2102], a bot session, or no visit row it goes under source and device
+  // `unknown`. The funnel's `paid` stays session-based and leaves bot sessions out.
+  const paidBySession: Counter = new Map();
+  const ordersBySource: Counter = new Map();
+  const revenueBySource: Counter = new Map();
+  const ordersByDevice: Counter = new Map();
+  const captured = db
+    .prepare("SELECT * FROM orders WHERE status = 'COMPLETED' AND captured_at >= ? AND captured_at < ? ORDER BY captured_at, id")
+    .all(from, to) as OrderRow[];
+  const firstPaidEvent = db.prepare(
+    "SELECT session_id FROM telemetry_events WHERE code = 2102 AND json_extract(props_json, '$.orderId') = ? ORDER BY ts, id LIMIT 1",
+  );
+  const visitOf = db.prepare('SELECT source, device, is_bot FROM telemetry_visits WHERE session_id = ?');
+  const uaOf = db.prepare('SELECT DISTINCT user_agent FROM telemetry_events WHERE session_id = ? AND user_agent IS NOT NULL');
+  for (const order of captured) {
+    if (!isPaid(order, paypalEnv)) continue;
+    const hit = firstPaidEvent.get(order.id) as { session_id: string | null } | undefined;
+    const sid = hit?.session_id ?? null;
+    let src = 'unknown';
+    let dev = 'unknown';
+    if (sid !== null) {
+      const v = visitOf.get(sid) as { source: string; device: string; is_bot: number } | undefined;
+      const bot = v ? v.is_bot === 1 : (uaOf.all(sid) as { user_agent: string }[]).some(r => isBotUa(r.user_agent));
+      if (!bot) {
+        if (v) {
+          src = sourceDim(v.source);
+          dev = pick(v.device, DEVICES);
+        }
+        if (sessions.has(sid)) {
+          stages.get('paid')!.add(sid);
+          bump(paidBySession, sid, capturedOf(order));
+        }
+      }
+    }
+    if (!passes(src, dev)) continue;
+    bump(ordersBySource, src);
+    bump(revenueBySource, src, capturedOf(order));
+    bump(ordersByDevice, dev);
+  }
+
+  const sessionsBySource: Counter = new Map();
+  const sessionsByDevice: Counter = new Map();
+  const startedBySource: Counter = new Map();
+  const landings: Counter = new Map();
+  let onePage = 0;
+  for (const s of sessions) {
+    bump(sessionsBySource, sourceOf(s));
+    bump(sessionsByDevice, deviceOf(s));
+    if (stages.get('started')!.has(s)) bump(startedBySource, sourceOf(s));
+    const landing = visits.get(s)?.landing;
+    if (landing !== undefined) bump(landings, routeOf(landing));
+    if ((pagesBySession.get(s) ?? 0) <= 1 && !enteredWizard.has(s)) onePage += 1;
+  }
+  return {
+    events, visits, sessions, visitors, newVisitors, pageViews, pagesBySession, enteredWizard, stages, exits, templates, errors,
+    loadMs, pdfOk, pdfFailed, paidBySession, ordersBySource, revenueBySource, ordersByDevice, sessionsBySource, sessionsByDevice,
+    startedBySource, landings, onePage,
+  };
+}
 
 export class RollupService {
   private readonly now: () => Date;
@@ -153,163 +336,12 @@ export class RollupService {
     })();
   }
 
-  private botSessions(from: string, to: string): { bots: Set<string>; visits: Map<string, { source: string; device: string; landing: string | null }> } {
-    const { db } = this.deps;
-    const inWindow = '(SELECT DISTINCT session_id FROM telemetry_events WHERE session_id IS NOT NULL AND ts >= @from AND ts < @to)';
-    const visits = new Map<string, { source: string; device: string; landing: string | null }>();
-    const bots = new Set<string>();
-    for (const v of db
-      .prepare(`SELECT session_id, source, device, landing_path, is_bot FROM telemetry_visits WHERE session_id IN ${inWindow}`)
-      .all({ from, to }) as { session_id: string; source: string; device: string; landing_path: string | null; is_bot: number }[]) {
-      visits.set(v.session_id, { source: v.source, device: v.device, landing: v.landing_path });
-      if (v.is_bot === 1) bots.add(v.session_id);
-    }
-    for (const r of db
-      .prepare(`SELECT DISTINCT session_id, user_agent FROM telemetry_events WHERE user_agent IS NOT NULL AND session_id IN ${inWindow}`)
-      .all({ from, to }) as { session_id: string; user_agent: string }[]) {
-      if (!visits.has(r.session_id) && isBotUa(r.user_agent)) bots.add(r.session_id);
-    }
-    return { bots, visits };
-  }
-
   private statsFor(from: string, to: string): [string, string, number][] {
     const { db, paypalEnv } = this.deps;
-    const { bots, visits } = this.botSessions(from, to);
-    const all = db
-      .prepare('SELECT session_id, visitor_id, ts, code, level, source, props_json, user_agent FROM telemetry_events WHERE ts >= ? AND ts < ? ORDER BY ts, id')
-      .all(from, to) as EventRow[];
-    const events = all.filter(e => (e.session_id === null ? !isBotUa(e.user_agent) : !bots.has(e.session_id)));
-
-    const sourceOf = (sid: string | null) => (sid === null ? 'unknown' : sourceDim(visits.get(sid)?.source));
-    const deviceOf = (sid: string | null) => (sid === null ? 'unknown' : pick(visits.get(sid)?.device ?? 'unknown', DEVICES));
-
-    const clientEvents = events.filter(e => e.source === 'client');
-    const sessions = new Set<string>();
-    const visitors = new Set<string>();
-    for (const e of clientEvents) {
-      if (e.session_id) sessions.add(e.session_id);
-      if (e.visitor_id) visitors.add(e.visitor_id);
-    }
-
-    // New = no earlier event of the visitor on record (history older than the raw data is unknown).
-    const earlier = db.prepare('SELECT 1 FROM telemetry_events WHERE visitor_id = ? AND ts < ? LIMIT 1');
-    let newVisitors = 0;
-    for (const v of visitors) if (!earlier.get(v, from)) newVisitors += 1;
-
-    const pageViews: Counter = new Map();
-    const pagesBySession = new Map<string, number>();
-    const enteredWizard = new Set<string>();
-    const stages = new Map<FunnelStage, Set<string>>(FUNNEL_STAGES.map(s => [s, new Set<string>()]));
-    const exits = new Map<string, number>();
-    const templates = new Map<string, Set<string>>();
-    const errors: Counter = new Map();
-    const loadMs: number[] = [];
-    let pdfOk = 0;
-    let pdfFailed = 0;
-
-    for (const s of sessions) stages.get('visited')!.add(s);
-    for (const e of events) {
-      const sid = e.session_id;
-      const p = propsOf(e);
-      if (e.source === 'client' && e.level === 'error') bump(errors, SITE_CODE_RE.test(String(e.code)) ? String(e.code) : 'other');
-      switch (e.code) {
-        case 1002:
-          bump(pageViews, routeOf(p.path));
-          if (sid) pagesBySession.set(sid, (pagesBySession.get(sid) ?? 0) + 1);
-          break;
-        case 1003:
-          if (typeof p.ms === 'number' && Number.isFinite(p.ms) && p.ms >= 0) loadMs.push(p.ms);
-          break;
-        case 1101:
-          if (sid) {
-            stages.get('started')!.add(sid);
-            enteredWizard.add(sid);
-          }
-          break;
-        case 1103:
-          if (sid && typeof p.step === 'number' && Number.isInteger(p.step) && p.step >= 0 && p.step <= 4) stages.get(`step${p.step + 1}` as FunnelStage)!.add(sid);
-          break;
-        case 1106:
-          if (sid) exits.set(sid, typeof p.lastStep === 'number' && Number.isInteger(p.lastStep) && p.lastStep >= 0 && p.lastStep <= 5 ? p.lastStep : -1);
-          break;
-        case 1202: {
-          const key = typeof p.templateKey === 'string' && TEMPLATE_RE.test(p.templateKey) ? p.templateKey : 'other';
-          if (sid) {
-            if (!templates.has(key)) templates.set(key, new Set());
-            templates.get(key)!.add(sid);
-          }
-          break;
-        }
-        case 1301:
-          if (sid && p.attested === true) stages.get('agreed')!.add(sid);
-          break;
-        case 1302:
-          if (sid) stages.get('paypal')!.add(sid);
-          break;
-        case 1401:
-          if (sid) stages.get('downloaded')!.add(sid);
-          break;
-        case 1403:
-          pdfOk += 1;
-          if (sid) stages.get('downloaded')!.add(sid);
-          break;
-        case 1404:
-          pdfFailed += 1;
-          break;
-      }
-    }
-
-    // Orders: the same definition as the admin Orders and Overview pages. A paid order (configured environment,
-    // not a correction) always counts once, on the local day it was captured, so a day's revenue by source adds up
-    // to its paid revenue. It is attributed to the session of its earliest [2102] (a replayed capture logs another,
-    // possibly on a later day); with no [2102], a bot session, or no visit row it goes under source and device
-    // `unknown`. The funnel's `paid` stays session-based and leaves bot sessions out.
-    const ordersBySource: Counter = new Map();
-    const revenueBySource: Counter = new Map();
-    const ordersByDevice: Counter = new Map();
-    const captured = db
-      .prepare("SELECT * FROM orders WHERE status = 'COMPLETED' AND captured_at >= ? AND captured_at < ? ORDER BY captured_at, id")
-      .all(from, to) as OrderRow[];
-    const firstPaidEvent = db.prepare(
-      "SELECT session_id FROM telemetry_events WHERE code = 2102 AND json_extract(props_json, '$.orderId') = ? ORDER BY ts, id LIMIT 1",
-    );
-    const visitOf = db.prepare('SELECT source, device, is_bot FROM telemetry_visits WHERE session_id = ?');
-    const uaOf = db.prepare('SELECT DISTINCT user_agent FROM telemetry_events WHERE session_id = ? AND user_agent IS NOT NULL');
-    for (const order of captured) {
-      if (!isPaid(order, paypalEnv)) continue;
-      const hit = firstPaidEvent.get(order.id) as { session_id: string | null } | undefined;
-      const sid = hit?.session_id ?? null;
-      let src = 'unknown';
-      let dev = 'unknown';
-      if (sid !== null) {
-        const v = visitOf.get(sid) as { source: string; device: string; is_bot: number } | undefined;
-        const bot = v ? v.is_bot === 1 : (uaOf.all(sid) as { user_agent: string }[]).some(r => isBotUa(r.user_agent));
-        if (!bot) {
-          if (v) {
-            src = sourceDim(v.source);
-            dev = pick(v.device, DEVICES);
-          }
-          if (sessions.has(sid)) stages.get('paid')!.add(sid);
-        }
-      }
-      bump(ordersBySource, src);
-      bump(revenueBySource, src, capturedOf(order));
-      bump(ordersByDevice, dev);
-    }
-
-    const sessionsBySource: Counter = new Map();
-    const sessionsByDevice: Counter = new Map();
-    const startedBySource: Counter = new Map();
-    const landings: Counter = new Map();
-    let onePage = 0;
-    for (const s of sessions) {
-      bump(sessionsBySource, sourceOf(s));
-      bump(sessionsByDevice, deviceOf(s));
-      if (stages.get('started')!.has(s)) bump(startedBySource, sourceOf(s));
-      const landing = visits.get(s)?.landing;
-      if (landing !== undefined) bump(landings, routeOf(landing));
-      if ((pagesBySession.get(s) ?? 0) <= 1 && !enteredWizard.has(s)) onePage += 1;
-    }
+    const {
+      visitors, sessions, newVisitors, pageViews, stages, exits, templates, errors, loadMs, pdfOk, pdfFailed, ordersBySource,
+      revenueBySource, ordersByDevice, sessionsBySource, sessionsByDevice, startedBySource, landings, onePage,
+    } = windowData(db, paypalEnv, from, to);
 
     // A source with few sessions that day could name one person: it joins `other` in every by-source metric (except the fixed labels direct and unknown).
     const named = new Set([...OPEN_SOURCES, ...[...sessionsBySource].filter(([, n]) => n >= MIN_SOURCE_SESSIONS).map(([k]) => k)]);
@@ -366,7 +398,7 @@ export class RollupService {
       // A prune has deleted events from this month or before: an existing figure is frozen, and none is written.
       if (watermark !== null && from <= watermark) continue;
       const to = dayStartUtc(`${nextMonth(month)}-01`, tz);
-      const { bots } = this.botSessions(from, to);
+      const { bots } = botSessions(db, from, to);
       const rows = db
         .prepare("SELECT DISTINCT visitor_id, session_id, user_agent FROM telemetry_events WHERE source = 'client' AND visitor_id IS NOT NULL AND ts >= ? AND ts < ?")
         .all(from, to) as { visitor_id: string; session_id: string | null; user_agent: string | null }[];
