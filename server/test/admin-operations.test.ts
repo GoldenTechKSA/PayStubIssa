@@ -5,9 +5,11 @@ import { createApp } from '../src/app';
 import { openDatabase } from '../src/db';
 import type { AuditRow } from '../src/admin/auth-service';
 import { attentionItems } from '../src/admin/metrics/attention';
-import { operationsSummary, type StorageProbe } from '../src/admin/metrics/operations';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { CLIENT_CODES, operationsSummary, type StorageProbe } from '../src/admin/metrics/operations';
 import { recordJob } from '../src/admin/job-runs';
-import { rollupRequestHours } from '../src/admin/request-hours';
+import { resumHours, rollupRequestHours } from '../src/admin/request-hours';
 import { RequestStats } from '../src/admin/request-stats';
 import type { AdminCtx } from '../src/routes/admin';
 import { makeAdmin, makeService, makeTelemetry, makeWebhooks, rules, testConfig } from './helpers';
@@ -75,7 +77,7 @@ describe('operationsSummary: api and slow routes', () => {
     expect(o.slowRoutes).toEqual([]);
     expect(o.errorsOverTime).toHaveLength(24);
     expect(o.errorsOverTime.every(p => p.browser === 0 && p.server === 0)).toBe(true);
-    expect(o.pageLoad).toEqual({ p50Ms: null, p75Ms: null, samples: 0 });
+    expect(o.pageLoad).toEqual({ p50Ms: null, p75Ms: null, samples: 0, tooMany: false });
   });
 
   it('a row with corrupt bucket JSON does not fail the page', () => {
@@ -119,6 +121,19 @@ describe('operationsSummary: errors', () => {
       { at: '2026-12-03', browser: 3, server: 2 },
     ]);
     expect(ops(seeded(), '30d').errorsOverTime).toHaveLength(30);
+  });
+
+  it('a daily-series event takes its day in the admin zone, and a 24h event on the first hour edge counts', () => {
+    const db = fresh();
+    seedEvent(db, { code: 1901, ts: '2026-12-03T05:00:00.000Z', props: { message: 'a' }, level: 'error' }); // 21:00 on Dec 2 in Los Angeles
+    seedEvent(db, { code: 1901, ts: '2026-12-02T21:00:00.000Z', props: { message: 'b' }, level: 'error' }); // exactly the first hour of the 24h window
+    seedEvent(db, { code: 1901, ts: '2026-12-02T20:59:59.999Z', props: { message: 'c' }, level: 'error' }); // one ms before it
+    const day = ops(db, '7d').errorsOverTime;
+    expect(day.find(p => p.at === '2026-12-02')!.browser).toBe(3);
+    expect(day.find(p => p.at === '2026-12-03')!.browser).toBe(0);
+    const hours = ops(db).errorsOverTime;
+    expect(hours[0]).toEqual({ at: '2026-12-02T21:00:00.000Z', browser: 1, server: 0 });
+    expect(hours.reduce((a, p) => a + p.browser, 0)).toBe(2);
   });
 
   it('two [1901] events with the same first 120 characters are one row, message 120 long', () => {
@@ -178,7 +193,34 @@ describe('operationsSummary: checkout, page load, intake', () => {
     for (const ms of [400, 100, 1000, 300, 200]) seedEvent(db, { code: 1003, ts: ago(HOUR), props: { ms } });
     seedEvent(db, { code: 1003, ts: ago(HOUR), props: {} });
     seedEvent(db, { code: 1003, ts: ago(9 * DAY), props: { ms: 99999 } });
-    expect(ops(db).pageLoad).toEqual({ p50Ms: 300, p75Ms: 400, samples: 5 });
+    expect(ops(db).pageLoad).toEqual({ p50Ms: 300, p75Ms: 400, samples: 5, tooMany: false });
+  });
+
+  it('page-load percentiles agree with a nearest-rank sort for any sample count', () => {
+    for (const n of [1, 2, 3, 4, 7, 10, 33]) {
+      const db = fresh();
+      const vals = Array.from({ length: n }, (_, i) => (i * 37) % 101);
+      vals.forEach(ms => seedEvent(db, { code: 1003, ts: ago(HOUR), props: { ms } }));
+      const sorted = [...vals].sort((a, b) => a - b);
+      const rank = (p: number) => sorted[Math.max(1, Math.ceil(p * n)) - 1];
+      expect(ops(db).pageLoad).toEqual({ p50Ms: rank(0.5), p75Ms: rank(0.75), samples: n, tooMany: false });
+    }
+  });
+
+  it('above the event limit the page-load percentiles and top errors are withheld, the series and the rest still answer', () => {
+    const db = fresh();
+    for (let i = 0; i < 4; i++) seedEvent(db, { code: 1003, ts: ago(HOUR), props: { ms: 100 } });
+    for (let i = 0; i < 4; i++) seedEvent(db, { code: 1901, ts: ago(HOUR), props: { message: 'x' }, level: 'error' });
+    const limited = operationsSummary(db, { ...ctx, rawEventLimit: 3 }, '24h', extra);
+    expect(limited.pageLoad).toEqual({ p50Ms: null, p75Ms: null, samples: null, tooMany: true });
+    expect(limited.topErrors).toEqual([]);
+    expect(limited.topErrorsTooMany).toBe(true);
+    expect(limited.errorsOverTime.reduce((a, p) => a + p.browser, 0)).toBe(4);
+    const exact = operationsSummary(db, { ...ctx, rawEventLimit: 4 }, '24h', extra);
+    expect(exact.pageLoad.tooMany).toBe(false);
+    expect(exact.pageLoad.samples).toBe(4);
+    expect(exact.topErrors).toHaveLength(1);
+    expect(exact.topErrorsTooMany).toBe(false);
   });
 
   it('intake: rejected webhooks from events, rejected batches and scrubs from the daily counters', () => {
@@ -192,8 +234,8 @@ describe('operationsSummary: checkout, page load, intake', () => {
     put.run('2026-12-02', 'telemetry_batches_rejected', '', 1);
     put.run('2026-12-01', 'telemetry_scrubbed', '', 100);
     put.run('2026-10-01', 'telemetry_scrubbed', '', 9);
-    expect(ops(db).intake).toEqual({ webhookRejected: 2, batchesRejected: 5, scrubbed: 7 });
-    expect(ops(db, '7d').intake).toEqual({ webhookRejected: 2, batchesRejected: 5, scrubbed: 107 });
+    expect(ops(db).intake).toEqual({ days: ['2026-12-02', '2026-12-03'], webhookRejected: 2, batchesRejected: 5, scrubbed: 7 });
+    expect(ops(db, '7d').intake).toEqual({ days: ['2026-11-27', '2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03'], webhookRejected: 2, batchesRejected: 5, scrubbed: 107 });
     expect(ops(db, '30d').intake.webhookRejected).toBe(3);
   });
 });
@@ -287,6 +329,12 @@ describe('attention: operations rules', () => {
     const old = fresh();
     seedRequests(old, minuteOf(NOW.getTime() - 2 * HOUR), '/a', '5xx', 50, { 0: 50 });
     expect(keys(old)).not.toContain('api-errors');
+    const sixtyOne = fresh();
+    seedRequests(sixtyOne, minuteOf(NOW.getTime() - 61 * MIN), '/a', '5xx', 50, { 0: 50 });
+    expect(keys(sixtyOne)).not.toContain('api-errors');
+    const fiftyNine = fresh();
+    seedRequests(fiftyNine, minuteOf(NOW.getTime() - 59 * MIN), '/a', '5xx', 50, { 0: 50 });
+    expect(keys(fiftyNine)).toContain('api-errors');
     const twenty = fresh();
     seedRequests(twenty, recent, '/a', '5xx', 20, { 0: 20 });
     expect(keys(twenty)).toContain('api-errors');
@@ -301,21 +349,30 @@ describe('attention: operations rules', () => {
     expect(keys(db)).not.toContain('disk-space');
   });
 
-  it('two separate starts in 24 hours is a warning; one, or older ones, is not', () => {
+  it('three well-separated starts (three deploys) raise nothing; four raise a warning', () => {
     const db = fresh();
-    seedStart(db, ago(10 * HOUR));
+    for (const h of [3, 8, 14]) seedStart(db, ago(h * HOUR));
     expect(keys(db)).not.toContain('restarts');
     seedStart(db, ago(30 * HOUR));
     expect(keys(db)).not.toContain('restarts');
-    seedStart(db, ago(2 * HOUR));
+    seedStart(db, ago(20 * HOUR));
     expect(att(db).filter(i => i.key === 'restarts').map(i => i.level)).toEqual(['warning']);
+    expect(att(db).find(i => i.key === 'restarts')!.text).toContain('4 separate times');
+    expect(att(db).find(i => i.key === 'restarts')!.text).toContain('server logs');
   });
 
-  it('five boots within five minutes (a deploy retry) raise nothing', () => {
+  it('five boots within five minutes (a deploy retry) raise nothing, even with three more deploys', () => {
     const db = fresh();
     for (let i = 0; i < 5; i++) seedStart(db, ago(3 * HOUR - i * MIN));
     expect(keys(db)).not.toContain('restarts');
     seedStart(db, ago(6 * HOUR));
+    seedStart(db, ago(9 * HOUR));
+    expect(keys(db)).not.toContain('restarts');
+  });
+
+  it('a crash loop (a start every 2 minutes for an hour) raises a warning', () => {
+    const db = fresh();
+    for (let i = 0; i < 30; i++) seedStart(db, ago(HOUR - i * 2 * MIN));
     expect(keys(db)).toContain('restarts');
   });
 
@@ -325,6 +382,15 @@ describe('attention: operations rules', () => {
     db.exec('DROP TABLE api_request_stats');
     const items = att(db);
     expect(items.some(i => i.key === 'rule-error:api-errors')).toBe(true);
+  });
+});
+
+describe('code numbers', () => {
+  it('every client code Operations reads still has that number in src/telemetry/codes.ts', () => {
+    const text = readFileSync(path.resolve(__dirname, '../../src/telemetry/codes.ts'), 'utf8');
+    for (const [name, code] of Object.entries(CLIENT_CODES)) {
+      expect(text, name).toMatch(new RegExp(`${name}:\\s*\\{\\s*code:\\s*${code}\\b`));
+    }
   });
 });
 
@@ -346,7 +412,7 @@ describe('GET /api/admin/operations', () => {
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.body.range).toBe('7d');
-    expect(Object.keys(res.body).sort()).toEqual(['api', 'audit', 'checkout', 'errorsOverTime', 'intake', 'pageLoad', 'paypal', 'range', 'retention', 'slowRoutes', 'storage', 'topErrors', 'webhookEvents']);
+    expect(Object.keys(res.body).sort()).toEqual(['api', 'audit', 'checkout', 'errorsOverTime', 'intake', 'pageLoad', 'paypal', 'range', 'retention', 'slowRoutes', 'storage', 'topErrors', 'topErrorsTooMany', 'webhookEvents']);
     expect(res.body.audit.length).toBeGreaterThan(0);
     expect((await request(b.app).get('/api/admin/operations').set('Cookie', cookie)).body.range).toBe('24h');
   });
@@ -390,7 +456,7 @@ describe('hourly summary of request timing', () => {
       if (m % 5 === 0) seedRequests(db, minute, '/b', '5xx', 1, { [(m % 3) + 4]: 1 }, 300);
     }
     const before = [sums('24h', db), sums('7d', db)];
-    expect(rollupRequestHours(db, NOW)).toBeGreaterThan(0);
+    for (let i = 0; i < 4; i++) rollupRequestHours(db, NOW); // two days a call
     // 20:00 minus the 5-minute grace is 19:55, so hour 19 is not final yet: the newest summed hour is 18:00
     expect((db.prepare('SELECT MAX(hour) AS h FROM api_request_hourly').get() as { h: string }).h).toBe('2026-12-03T18:00Z');
     expect([sums('24h', db), sums('7d', db)]).toEqual(before);
@@ -413,8 +479,62 @@ describe('hourly summary of request timing', () => {
     seedRequests(db, '2026-12-03T10:00Z', '/a', '2xx', 4, { 0: 4 });
     seedRequests(db, '2026-10-01T10:00Z', '/a', '2xx', 4, { 0: 4 });
     stats.flush();
+    stats.flush(); // the first call sums the old day, the next one jumps the gap
     expect((db.prepare('SELECT COUNT(*) AS n FROM api_request_hourly').get() as { n: number }).n).toBe(2);
     stats.prune();
     expect((db.prepare('SELECT COUNT(*) AS n FROM api_request_hourly').get() as { n: number }).n).toBe(1);
+  });
+
+  it('a failed flush retried after its hour was summed ends up counted in the hourly view', () => {
+    const db = fresh();
+    let t = new Date('2026-12-03T10:30:00Z');
+    const stats = new RequestStats({ db, now: () => t });
+    (stats as any).record('/api/payments/config', 200, 5); // the same call the finish handler makes
+    const real = db.prepare.bind(db);
+    let fail = true;
+    vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
+      if (fail && sql.includes('ON CONFLICT (minute')) throw new Error('disk full');
+      return real(sql);
+    }) as any);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    seedRequests(db, '2026-12-03T10:40Z', '/other', '2xx', 2, { 0: 2 });
+    stats.flush(); // fails: the held entry stays, and no hours are summed while it waits
+    t = new Date('2026-12-03T12:30:00Z');
+    stats.flush();
+    const hourly = () => (db.prepare('SELECT COALESCE(SUM(count), 0) AS n FROM api_request_hourly').get() as { n: number }).n;
+    expect(hourly()).toBe(0);
+    rollupRequestHours(db, t); // something else summed the hours meanwhile (the held minute is not in them)
+    expect(hourly()).toBe(2);
+    fail = false;
+    stats.flush(); // the retry writes minute 10:30 into an hour that was already summed
+    expect(hourly()).toBe(3);
+    expect(operationsSummary(db, ctx, '24h', extra).api.requests).toBe(3);
+    resumHours(db, ['2026-12-03T12:00Z']); // not covered yet: left alone
+    expect(hourly()).toBe(3);
+  });
+
+  it('a row with corrupt bucket JSON gives the same figures before and after summing', () => {
+    const db = fresh();
+    seedRequests(db, '2026-12-03T10:00Z', '/a', '2xx', 4, { 1: 4 });
+    db.prepare("INSERT INTO api_request_stats (minute, route, status_class, count, sum_ms, max_ms, buckets_json) VALUES ('2026-12-03T10:01Z', '/a', '5xx', 3, 1, 1, 'nope')").run();
+    const before = sums('24h', db);
+    expect(before[0]).toBe(7);
+    rollupRequestHours(db, NOW);
+    expect(sums('24h', db)).toEqual(before);
+  });
+
+  it('a long backlog is summed at most two days a call, and figures stay right while it catches up', () => {
+    const db = fresh();
+    for (let d = 0; d < 6; d++) seedRequests(db, minuteOf(NOW.getTime() - (d * 24 + 6) * HOUR), '/a', '2xx', 10 + d, { 0: 10 + d });
+    const before = sums('7d', db);
+    const hoursSummed = () => (db.prepare('SELECT COUNT(DISTINCT hour) AS n FROM api_request_hourly').get() as { n: number }).n;
+    rollupRequestHours(db, NOW);
+    const first = hoursSummed();
+    expect(first).toBeLessThan(6);
+    expect(sums('7d', db)).toEqual(before);
+    for (let i = 0; i < 5; i++) rollupRequestHours(db, NOW);
+    expect(hoursSummed()).toBe(6);
+    expect(sums('7d', db)).toEqual(before);
+    expect(rollupRequestHours(db, NOW)).toBe(0);
   });
 });

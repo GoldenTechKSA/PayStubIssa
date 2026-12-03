@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { RequestHandler } from 'express';
 import { recordJob } from './job-runs';
-import { pruneRequestHours, rollupRequestHours } from './request-hours';
+import { pruneRequestHours, resumHours, rollupRequestHours } from './request-hours';
 import { INTAKE_REJECTED_METRIC, INTAKE_SCRUBBED_METRIC } from './rollup';
 import { localDay } from './time';
 
@@ -153,7 +153,8 @@ export class RequestStats {
   flush(): void {
     this.flushRequests();
     this.flushIntake();
-    this.sumHours();
+    // Never sum hours while entries wait for a retry: their minute rows are not written yet.
+    if (this.entries.size === 0) this.sumHours();
   }
 
   /** Sums finished hours for the Operations page; cheap when there is nothing new. A failure is one log line. */
@@ -202,6 +203,12 @@ export class RequestStats {
       })();
       // Entries recorded while the transaction ran (it is synchronous, so none) are not lost: only the flushed ones go.
       this.entries = new Map([...this.entries].filter(([k]) => !taken.has(k)));
+      // A retried flush can write minutes of an hour that was already summed: fold them in.
+      try {
+        resumHours(db, [...taken.values()].map(e => `${e.minute.slice(0, 13)}:00Z`));
+      } catch (err) {
+        console.error('[request-stats] hourly re-sum failed:', err instanceof Error ? err.message : 'unknown error');
+      }
     } catch (err) {
       console.error('[request-stats] flush failed:', err instanceof Error ? err.message : 'unknown error');
     }

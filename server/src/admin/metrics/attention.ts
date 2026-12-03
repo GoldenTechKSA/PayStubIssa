@@ -29,7 +29,10 @@ export const ATTENTION = {
   apiErrorMinRequests: 20,
   diskUsedShare: 0.8,
   restartWindowHours: 24,
+  /** Starts within this many minutes of the first start of a group are one restart event (a deploy that retried). */
   restartGapMinutes: 5,
+  /** This many restart events in the window is a crash loop rather than deploys. */
+  restartEvents: 4,
 } as const;
 
 export { BOT_UA_EXCEPTIONS, BOT_UA_PATTERNS } from '../visit-classify';
@@ -204,20 +207,24 @@ const diskSpace: Rule = (_d, _c, extra) => {
 };
 
 /**
- * More than one separate start in the last 24 hours. Starts closer than 5 minutes to the one before them are one
- * event (a deploy that retried), so a retry loop of five boots raises nothing and a start hours later does.
+ * Four or more restart events in the last 24 hours. Starts are grouped into events anchored at each group's FIRST
+ * start: a start more than 5 minutes after that anchor begins a new event, so five boots in a deploy retry are one
+ * event, and a process that crashes every couple of minutes makes a new event every 5 minutes. A working day's
+ * deploys (a few events) raise nothing. (`api.restarts` on the Operations response is a different, plain count.)
  */
 const restarts: Rule = (db, _c, _e, now) => {
   const rows = db.prepare('SELECT at FROM process_starts WHERE at >= ? AND at <= ? ORDER BY at').all(iso(now - ATTENTION.restartWindowHours * HOUR_MS), iso(now)) as { at: string }[];
   let events = 0;
-  let last = -Infinity;
+  let groupStart = -Infinity;
   for (const { at } of rows) {
     const t = Date.parse(at);
-    if (t - last > ATTENTION.restartGapMinutes * 60000) events++;
-    last = t;
+    if (t - groupStart > ATTENTION.restartGapMinutes * 60000) {
+      events++;
+      groupStart = t;
+    }
   }
-  return events > 1
-    ? [{ level: 'warning', key: 'restarts', text: `The server restarted ${events} separate times in the last 24 hours`, link: { section: 'operations' } }]
+  return events >= ATTENTION.restartEvents
+    ? [{ level: 'warning', key: 'restarts', text: `The server restarted ${events} separate times in the last 24 hours; check the server logs`, link: { section: 'operations' } }]
     : [];
 };
 

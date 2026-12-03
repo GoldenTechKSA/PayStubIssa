@@ -224,15 +224,18 @@ export const OPS_RANGES: readonly OpsRange[] = ['24h', '7d', '30d'];
 /**
  * Operations page. Every text field that began outside the server (error messages, event types, user agents, route
  * patterns) is a plain string, length-capped, and must be shown as text only. No buyer name or email appears anywhere.
- * Windows: 24h = the last 24 hourly buckets in UTC (the current, partial hour is the last); 7d and 30d = that many
- * local calendar days in the admin time zone, today included.
+ * Windows: 24h = the 23 full UTC hours before now plus the current partial hour (24 hourly buckets, the last one partial);
+ * 7d and 30d = that many local calendar days in the admin time zone, today included. Hourly buckets (and the stored
+ * hourly request sums) line up with local hours only in time zones whose offset is a whole number of hours.
+ * Reading events is bounded: above `ctx.rawEventLimit` (default 250,000 events) the page-load and top-error figures are
+ * withheld (see `pageLoad.tooMany`, `topErrorsTooMany`) instead of read; the response never fails on size.
  */
 export interface OperationsResponse {
   range: OpsRange;
   api: {
     /** Latest row of process_starts (ISO instant); null before any start was recorded. */
     startedAt: string | null;
-    /** Process starts inside the window, less the first start ever recorded when it falls inside the window (that one is not a restart). */
+    /** A plain count: process starts inside the window, less the first start ever recorded when it falls inside the window (that one is not a restart). Not the "restart events" of the Needs attention rule, which groups starts. */
     restarts: number;
     /** Requests measured in the window (admin and health requests are not measured). */
     requests: number;
@@ -250,7 +253,14 @@ export interface OperationsResponse {
     lastWebhookAt: string | null;
   };
   /** Code [1003] perf.page_load, prop ms, nearest-rank percentiles, rounded to whole ms; null with no samples. */
-  pageLoad: { p50Ms: number | null; p75Ms: number | null; samples: number };
+  pageLoad: {
+    p50Ms: number | null;
+    p75Ms: number | null;
+    /** null when `tooMany`. */
+    samples: number | null;
+    /** The window holds more page-load events than the event limit: percentiles and samples are withheld (null). */
+    tooMany: boolean;
+  };
   storage: {
     /** Database file plus its -wal file; null for an in-memory database or when the size cannot be read. */
     databaseBytes: number | null;
@@ -278,10 +288,12 @@ export interface OperationsResponse {
   };
   /** Error-level events (codes 1305, 1307, 1404, 1901, 1902, 1903, 2103, 2104) grouped by code and first 120 characters of message (server codes carry a `code` prop instead, used when there is no message). Most frequent first, at most 20. */
   topErrors: { code: number; name: string; message: string; count: number; sessions: number; lastAt: string }[];
+  /** The window holds more error events than the event limit: `topErrors` is then empty. `errorsOverTime` is unaffected (an indexed count per hour, no rows read into memory). */
+  topErrorsTooMany: boolean;
   /** Latest 20 PayPal webhook events (all time). outcome = the stored outcome word; cents = paypal_webhook_events.amount_cents, null when the event carried none. */
   webhookEvents: { at: string; eventType: string; outcome: string; cents: number | null }[];
   /** webhookRejected = [2107] events in the window; batchesRejected and scrubbed = the daily counters ([2002], [2003]) summed over the local days the window touches (24h: yesterday and today). */
-  intake: { webhookRejected: number; batchesRejected: number; scrubbed: number };
+  intake: { /** The local days the two daily counters cover ('YYYY-MM-DD', oldest first; 24h = yesterday and today). */ days: string[]; webhookRejected: number; batchesRejected: number; scrubbed: number };
   /** Latest 20 admin sign-in log rows (what stage 1 already shows the signed-in owner). userAgent is capped at 200 characters. */
   audit: AuditRow[];
   retention: {
