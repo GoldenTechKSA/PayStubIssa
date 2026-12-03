@@ -3,6 +3,7 @@ import helmet from 'helmet';
 import type { Config } from './config';
 import { HttpError } from './lib/errors';
 import type { OrderService } from './services/orders';
+import { adminRouter, type AdminDeps } from './routes/admin';
 import { paymentsRouter } from './routes/payments';
 import { telemetryRouter } from './routes/telemetry';
 import { webhookRouter } from './routes/webhook';
@@ -14,9 +15,11 @@ export interface AppDeps {
   orders: OrderService;
   telemetry: TelemetryService;
   webhooks: WebhookService;
+  /** The private admin area; null (or left out) means every /api/admin path is a 404. */
+  admin?: AdminDeps | null;
 }
 
-export function createApp({ config, orders, telemetry, webhooks }: AppDeps): express.Express {
+export function createApp({ config, orders, telemetry, webhooks, admin = null }: AppDeps): express.Express {
   const app = express();
   const startedAt = Date.now();
 
@@ -45,6 +48,8 @@ export function createApp({ config, orders, telemetry, webhooks }: AppDeps): exp
       time: new Date().toISOString(),
     });
   });
+
+  app.use('/api/admin', adminRouter(admin));
 
   app.use('/api/payments', paymentsRouter(config, orders, telemetry));
 
