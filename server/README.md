@@ -42,8 +42,8 @@ Other scripts: `npm test` (vitest, no network), `npm run typecheck`, `npm run bu
 | POST | `/api/admin/auth/login` | Admin sign-in `{ password, code }` (`204` and a session cookie); see Admin dashboard below |
 | POST | `/api/admin/auth/logout` | End the admin session (`204`) |
 | GET | `/api/admin/auth/session` | Is the admin session live (`401` when not) |
-| GET | `/api/admin/visitors?range=&device=&source=` | Visitors, sources, devices, landing pages. `range` is `7d`, `30d`, `90d`, `12m` or `all`; `device` (`phone`, `tablet`, `desktop`, `unknown`) and `source` (`[a-z0-9:._-]`, up to 80) need a range of 90 days or less (`400 FILTER_NEEDS_RAW` otherwise, `400 BAD_FILTER` for a bad value) |
-| GET | `/api/admin/funnel?range=&device=&source=&compare=1` | Funnel stages from visit to download; `range` is `7d`, `30d` or `90d` only (`400 BAD_RANGE`); `compare=1` adds the previous period |
+| GET | `/api/admin/visitors?range=&device=&source=` | Visitors, sources, devices, landing pages. `range` is `today`, `7d`, `30d`, `90d`, `12m` or `all` (default `30d`); `device` (`phone`, `tablet`, `desktop`, `unknown`) and `source` (`[a-z0-9:._-]`, up to 80) need a range of 90 days or less (`400 FILTER_NEEDS_RAW` otherwise, `400 BAD_FILTER` for a bad value) |
+| GET | `/api/admin/funnel?range=&device=&source=&compare=1` | Funnel stages from visit to download; `range` is `7d`, `30d` or `90d` only, default `30d` (`400 BAD_RANGE`); `compare=1` adds the previous period |
 | GET | `/api/admin/overview`, `/sales`, `/orders`, `/orders/:id`, `/orders.csv` | Read-only sales and orders views (session required). Order search text goes only in the `X-Admin-Search` header (URI-encoded) on `/orders`; a `q` query parameter answers `400 BAD_SEARCH`, so buyer emails never reach URLs, history or access logs |
 
 Errors are JSON: `{ error: { code, message, details? } }`. Codes the client acts on:
@@ -162,11 +162,14 @@ telemetry described next. Two more tables serve the admin dashboard's traffic pa
   (`[1006] visit.started`): `session_id` (primary key), `visitor_id`, `started_at`, `local_day`,
   `referrer_host` (host only), `source` (`campaign:<utm_source>`, else a search/social family name or the referrer host, else `direct`),
   `utm_source`, `utm_medium`, `utm_campaign`, `landing_path` (path only), `device` (class from the
-  user agent) and `is_bot`. No IP address and no full URL. Deleted after `TELEMETRY_RETENTION_DAYS`
-  with the events.
+  user agent) and `is_bot`. It carries `visitor_id` too, so it is not anonymous. No IP address and no
+  full URL. Deleted after `TELEMETRY_RETENTION_DAYS` with the events (`started_at` is never later than
+  the server's receipt time).
 - `daily_stats(day, metric, dim, value)`: permanent daily totals with no identifier in them, written
   by the roll-up just before old events are deleted (`day` is a local calendar day, or `YYYY-MM` for
-  `visitors_month`). A source seen in fewer than 3 sessions that day is stored as `other`.
+  `visitors_month`). A named traffic source keeps its name on a day only when at least 3 distinct visitors came from it
+  that day (`MIN_SOURCE_VISITORS`), otherwise it is stored as `other`; `direct` and `unknown` are exempt;
+  only the top 50 sources per day, ranked by sessions, are kept.
 
 The first start after this release builds the daily totals once from the existing events and adds
 two indexes on `telemetry_events` (a few seconds on a large table).

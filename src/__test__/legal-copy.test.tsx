@@ -78,7 +78,9 @@ describe('legal copy: a paid document is final, corrections come by code', () =>
   it('the Privacy Policy describes the traffic source and the permanent daily totals', () => {
     const t = textOf(<PrivacyPolicy />);
     expect(t).toMatch(/the website that referred you \(its domain name only\), any campaign tags in the link you followed, the first page you opened/);
-    expect(t).toMatch(/Before deletion they are reduced to daily totals \(for example, how many visits came from a search engine\) that contain no identifier and cannot be traced to a visit; we keep those totals\./);
+    expect(t).toMatch(/Before deletion they are reduced to daily totals \(for example, how many visits came from a search engine, or how many orders followed\) that contain no name, email address, visitor identifier or order identifier; we keep those totals\./);
+    expect(t).not.toMatch(/cannot be traced/i);
+    expect(t).not.toMatch(/daily totals[^.]*anonymous/i);
   });
 
   it('the policy date and version moved together', () => {

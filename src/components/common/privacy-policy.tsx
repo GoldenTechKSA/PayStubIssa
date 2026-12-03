@@ -132,7 +132,8 @@ const PrivacyPolicy = () => (
           </td>
           <td>
             <strong>Yes</strong> — on our server, for up to 90 days. Before deletion they are reduced to daily
-            totals that contain no identifier, and we keep those totals.
+            totals that contain no name, email address, visitor identifier or order identifier, and we keep those
+            totals.
           </td>
         </tr>
       </tbody>
@@ -189,8 +190,9 @@ const PrivacyPolicy = () => (
       <strong>Local storage</strong><br />
       The Service uses your browser's local storage to hold your pay stub draft on your device. That draft is
       functional storage that makes the app work; it is not tracking, and it is never sent to us. We also keep a
-      random analytics identifier in your browser (see below), which is sent to us, and, after you pay, a
-      short-lived unlock token and a copy of the paid document in session storage so that reloading the page does
+      random analytics identifier in your browser (see below), which is sent to us. In session storage we keep a
+      random identifier for the current visit, which is also sent to us, and a small marker that the visit has
+      already been reported. After you pay, we also keep a short-lived unlock token and a copy of the paid document in session storage so that reloading the page does
       not lose your purchase. Session storage is cleared when the tab closes.
     </p>
     <p>
@@ -206,8 +208,8 @@ const PrivacyPolicy = () => (
       order is then associated with the activity of the visit it was made in, so that we can see what happened if
       you ask us for help. Events are kept on our server
       for up to 90 days and then deleted. Before deletion they are reduced to daily totals (for example, how many
-      visits came from a search engine) that contain no identifier and cannot be traced to a visit; we keep those
-      totals.
+      visits came from a search engine, or how many orders followed) that contain no name, email address, visitor
+      identifier or order identifier; we keep those totals.
     </p>
     <p>
       <strong>What analytics never contains:</strong> we do not send pay stub contents, Social Security
@@ -336,8 +338,8 @@ const PrivacyPolicy = () => (
     <h4>13. Data Retention</h4>
     <p>
       Order records are kept for three years from the date of the order and are then deleted automatically.
-      Usage analytics events are deleted after 90 days; the identifier-free daily totals described in section 6
-      are kept. We keep support
+      Usage analytics events are deleted after 90 days; the daily totals described in section 6, which contain no name,
+      email address, visitor identifier or order identifier, are kept. We keep support
       correspondence only as long as needed to resolve your issue and keep a basic record of it. Server access
       logs are kept for a short period for security and troubleshooting, then discarded. Your pay stub data has
       no retention period on our side, because it never arrives.
