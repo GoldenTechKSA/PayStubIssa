@@ -194,7 +194,9 @@ describe('attention rules', () => {
 
   it('exports the thresholds and bot patterns as the brief states', () => {
     expect(ATTENTION.disputeDays).toBe(30);
-    expect(BOT_UA_PATTERNS).toEqual(['bot', 'crawl', 'spider', 'headless', 'lighthouse', 'pingdom', 'uptime', 'monitor']);
+    expect(BOT_UA_PATTERNS).toEqual(
+      ['bot/', 'bot;', ' bot ', 'googlebot', 'bingbot', '-bot', 'bot)', 'crawl', 'spider', 'headless', 'lighthouse', 'pingdom', 'uptime', 'monitor'],
+    );
   });
 });
 

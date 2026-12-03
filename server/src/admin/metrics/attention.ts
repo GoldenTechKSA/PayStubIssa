@@ -26,8 +26,7 @@ export const ATTENTION = {
   lockoutDays: 7,
 } as const;
 
-/** Lower-case substrings; a session with any event whose user agent holds one is a robot's. */
-export const BOT_UA_PATTERNS: readonly string[] = ['bot', 'crawl', 'spider', 'headless', 'lighthouse', 'pingdom', 'uptime', 'monitor'];
+export { BOT_UA_PATTERNS } from '../visit-classify';
 
 const HOUR_MS = 3600000;
 const DAY_MS = 24 * HOUR_MS;

@@ -45,6 +45,7 @@ function main(): void {
     enabled: config.TELEMETRY_ENABLED,
     retentionDays: config.TELEMETRY_RETENTION_DAYS,
     maxRows: config.TELEMETRY_MAX_ROWS,
+    timeZone: config.ADMIN_TIMEZONE,
   });
 
   const webhooks = new WebhookService({ db, paypal, webhookId: config.PAYPAL_WEBHOOK_ID });
