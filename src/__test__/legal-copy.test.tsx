@@ -87,9 +87,9 @@ describe('legal copy: a paid document is final, corrections come by code', () =>
     expect(t).not.toMatch(/daily totals[^.]*anonymous/i);
   });
 
-  it('the Privacy Policy says the server measures its answer times as totals without an address or identifier', () => {
+  it('the Privacy Policy says the server measures its answer times as totals without an IP address or identifier', () => {
     const t = textOf(<PrivacyPolicy />);
-    expect(t).toMatch(/your pay stub data is never sent to the server\. We also measure how long the server takes to answer each kind of request, as totals per minute and per hour that contain no address and no identifier\./);
+    expect(t).toMatch(/your pay stub data is never sent to the server\. We also measure how long the server takes to answer requests, as totals per minute and per hour that contain no IP address and no identifier\./);
   });
 
   it('the policy date and version moved together', () => {

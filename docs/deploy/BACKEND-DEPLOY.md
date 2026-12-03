@@ -256,7 +256,7 @@ have lost the authenticator or the password, run step 2 and 4 again.
 
 ## Operations page and restarts
 
-The first start of the operations release adds three small tables (migrations 8 and 9, instant) and
+The first start of the operations release adds four small tables (migrations 8 and 9, instant) and
 begins recording request timing; the Operations page fills from then on and the first minutes are empty.
 Every deploy and every `pm2 reload` is one restart: the API records a row in `process_starts` each time it
 boots, and the Operations page shows it. That is normal. The "Needs attention" restart warning appears only

@@ -180,8 +180,8 @@ telemetry described next. Two more tables serve the admin dashboard's traffic pa
   through yesterday. An order page's "Came from" uses the session of the order's earliest `[2102]`,
   as the roll-up does.
 
-Three more tables serve the Operations page (migrations 8 and 9). None holds an IP address, a path
-parameter, a query string or an id:
+Four more tables serve the Operations page (migrations 8 and 9). None holds an IP address, a path
+parameter, a query string or any person's, order's or session's id (`job_runs.id` is only a row number):
 
 - `api_request_stats(minute, route, status_class, count, sum_ms, max_ms, buckets_json)`: request timing per
   UTC minute (`2026-12-03T07:45Z`), route pattern and status class (`2xx`..`5xx`). `route` is an allow-listed
