@@ -13,10 +13,12 @@ export interface TrendSeries {
 
 const MAX_TABLE_ROWS = 92;
 
-function dayLabel(day: string): string {
+function dayLabel(day: string, withYear = false): string {
   const d = new Date(`${day}T12:00:00Z`);
   if (Number.isNaN(d.getTime())) return day;
-  return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' }).format(d);
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC', month: 'short', day: 'numeric', ...(withYear ? { year: 'numeric' } : {}),
+  }).format(d);
 }
 
 /** A round step (1, 2, 5 times a power of ten, never below 1) giving about four intervals. */
@@ -58,6 +60,10 @@ export function TrendChart({ series, format, height = 220, width, emptyMax = 100
 
   const finite = series.flatMap(s => s.points.map(p => p.value).filter((v): v is number => v !== null && Number.isFinite(v)));
   const ticks = axisTicks(finite.length ? Math.max(...finite) : 0, emptyMax);
+  // The year is named only when the days span more than one, so a label is never ambiguous.
+  const withYear = new Set(main.points.map(p => p.day.slice(0, 4))).size > 1;
+  const label = (day: string) => dayLabel(day, withYear);
+  const tickEvery = Math.max(1, Math.ceil(n / 6));
   const total = main.points.reduce((a, p) => a + (p.value ?? 0), 0);
   const summary = `${main.label}, ${dayLabel(main.points[0].day)} to ${dayLabel(main.points[n - 1].day)}, total ${format(total)}`;
   const tableRows = main.points.slice(-MAX_TABLE_ROWS);
@@ -74,7 +80,13 @@ export function TrendChart({ series, format, height = 220, width, emptyMax = 100
           height={height}
           width={width}
           hideLegend={series.length < 2}
-          xAxis={[{ scaleType: 'point', data: main.points.map(p => dayLabel(p.day)), tickMinStep: 1 }]}
+          xAxis={[{
+            scaleType: 'point',
+            // Unique values (the ISO day) so no two days share a position; labels are formatted for display.
+            data: main.points.map(p => p.day),
+            valueFormatter: (v: string) => label(v),
+            tickInterval: (_v: string, i: number) => i % tickEvery === 0,
+          }]}
           yAxis={[{ min: 0, max: ticks[ticks.length - 1], tickInterval: ticks, valueFormatter: (v: number | null) => (v === null ? '' : format(v)), width: 72 }]}
           series={series.map(s => ({
             label: s.label,
@@ -100,7 +112,7 @@ export function TrendChart({ series, format, height = 220, width, emptyMax = 100
         <tbody>
           {tableRows.map((p, i) => (
             <tr key={p.day}>
-              <td>{dayLabel(p.day)}</td>
+              <td>{label(p.day)}</td>
               {series.map(s => <td key={s.label}>{cell(s, i)}</td>)}
             </tr>
           ))}

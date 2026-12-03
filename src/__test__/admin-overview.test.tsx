@@ -239,6 +239,33 @@ describe('TrendChart', () => {
     expect((lines[1].getAttribute('d') || '').match(/M/g)).toHaveLength(2);
   });
 
+  it('keeps every day at its own position over 400 days, and names the year when the range spans two', () => {
+    const start = Date.UTC(2025, 0, 1);
+    const days = Array.from({ length: 400 }, (_, i) => ({ day: new Date(start + i * 86400000).toISOString().slice(0, 10), value: i + 1 }));
+    const { container } = render(<TrendChart width={900} series={[{ label: 'Revenue', points: days }]} format={fmt} />);
+    const xs = Array.from(container.querySelectorAll('.MuiLineChart-mark')).map(m => Number(m.getAttribute('cx')));
+    expect(xs).toHaveLength(400);
+    xs.forEach((x, i) => { if (i) expect(x).toBeGreaterThan(xs[i - 1]); });
+    const rows = within(screen.getByRole('table', { name: /Revenue/ })).getAllByRole('row');
+    expect(within(rows[1]).getAllByRole('cell')[0].textContent).toMatch(/, 20\d\d$/);
+  });
+
+  it('leaves the year off when every day is in one year', () => {
+    render(<TrendChart width={600} series={[{ label: 'Revenue', points: pts }]} format={fmt} />);
+    const rows = within(screen.getByRole('table', { name: /Revenue/ })).getAllByRole('row');
+    expect(within(rows[1]).getAllByRole('cell')[0].textContent).toBe('Nov 1');
+  });
+
+  it('caps the hidden table at the latest 92 days', () => {
+    const start = Date.UTC(2026, 0, 1);
+    const days = Array.from({ length: 120 }, (_, i) => ({ day: new Date(start + i * 86400000).toISOString().slice(0, 10), value: i }));
+    render(<TrendChart width={900} series={[{ label: 'Revenue', points: days }]} format={fmt} />);
+    const rows = within(screen.getByRole('table', { name: /Revenue/ })).getAllByRole('row');
+    expect(rows).toHaveLength(93);
+    expect(within(rows[92]).getAllByRole('cell')[1].textContent).toBe(fmt(119));
+    expect(within(rows[1]).getAllByRole('cell')[1].textContent).toBe(fmt(28));
+  });
+
   it('puts whole-unit, evenly stepped ticks on the axis, with a sensible axis when all values are zero', () => {
     expect(axisTicks(3000, 10000)).toEqual([0, 1000, 2000, 3000]);
     expect(axisTicks(3300, 10000)).toEqual([0, 1000, 2000, 3000, 4000]);
