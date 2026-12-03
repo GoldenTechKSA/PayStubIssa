@@ -215,12 +215,18 @@ The private dashboard at `/admin` stays off until its two secrets are in `.env`.
 
 **Rotating** the password or the authenticator secret: run step 2 again, replace the old line(s) in
 `.env`, and run step 4. Sign-ins made before the reload keep working until they expire (idle 30 minutes, 12 hours at most) or the
-next sign-in, which ends them; to end a session at once, sign out from the dashboard.
+next sign-in, which ends them (a sign-in deletes every other session; the reload does not). After a suspected leak, sign in again at once: a session opened before the rotation stays live until it expires or that next sign-in.
 
-**Locked out.** Five failed sign-ins from one address within 15 minutes, or 30 from any address within
-an hour, lock sign-in for 15 minutes counted from the last failure. The lock clears by itself when that
-time passes. There is no unlock command and none is needed: wait 15 minutes, then sign in with the
-correct password and a fresh code (a code is accepted only once, so wait for the next one after a failed try). Attempts made while locked do not extend it.
+**Rollback.** Rolling the API back to a version before this release while the new site build is live breaks checkout (the old API rejects `meta.templateKey` with 400). Roll the site back first, or together with the API.
+
+**Locked out.** Five failed sign-ins from one address within 15 minutes lock that address for 15 minutes
+from its last failure. Thirty failures from all addresses within an hour lock every address that has not
+signed in successfully in the last 30 days, the same way; an address that has is not held by that global
+rule, so a stranger cannot keep you out, but its own five-failure rule still applies. The lock clears by itself
+when the time passes. There is no unlock command and none is needed: wait 15 minutes, then sign in with the
+correct password and a fresh code (a code is accepted only once, so wait for the next one after a failed try).
+Attempts made while locked do not extend it. If you are locked out from a new address while an attack is
+running, wait for the window to pass or sign in from a network you used in the last 30 days.
 The failures are counted from the `admin_audit` table, so restarting the API does not clear a lock. If you
 have lost the authenticator or the password, run step 2 and 4 again.
 

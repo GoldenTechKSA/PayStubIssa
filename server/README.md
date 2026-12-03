@@ -42,7 +42,7 @@ Other scripts: `npm test` (vitest, no network), `npm run typecheck`, `npm run bu
 | POST | `/api/admin/auth/login` | Admin sign-in `{ password, code }` (`204` and a session cookie); see Admin dashboard below |
 | POST | `/api/admin/auth/logout` | End the admin session (`204`) |
 | GET | `/api/admin/auth/session` | Is the admin session live (`401` when not) |
-| GET | `/api/admin/overview`, `/sales`, `/orders`, `/orders/:id`, `/orders.csv` | Read-only sales and orders views (session required) |
+| GET | `/api/admin/overview`, `/sales`, `/orders`, `/orders/:id`, `/orders.csv` | Read-only sales and orders views (session required). Order search text goes only in the `X-Admin-Search` header (URI-encoded) on `/orders`; a `q` query parameter answers `400 BAD_SEARCH`, so buyer emails never reach URLs, history or access logs |
 
 Errors are JSON: `{ error: { code, message, details? } }`. Codes the client acts on:
 `VALIDATION`, `INVALID_QTY`, `INVALID_COUPON`, `ORDER_NOT_FOUND`, `INSTRUMENT_DECLINED`
