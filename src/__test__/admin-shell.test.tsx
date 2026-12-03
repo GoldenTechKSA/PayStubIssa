@@ -94,10 +94,18 @@ describe('admin area', () => {
 
   it('says so when sign-in is rate limited', async () => {
     routes['/api/admin/auth/session'] = unauthorized;
-    routes['/api/admin/auth/login'] = { status: 429, type: JSON_T, body: { error: { code: 'LOCKED', message: 'x' } } };
+    routes['/api/admin/auth/login'] = { status: 429, type: JSON_T, body: { error: { code: 'ADMIN_LOCKED', message: 'x' } } };
     renderAt('/admin');
     await signInAttempt();
     expect(await screen.findByText('Too many attempts. Try again in 15 minutes.')).toBeTruthy();
+  });
+
+  it('tells a rate-limited sign-in to wait a minute, not fifteen', async () => {
+    routes['/api/admin/auth/session'] = unauthorized;
+    routes['/api/admin/auth/login'] = { status: 429, type: JSON_T, body: { error: { code: 'RATE_LIMITED', message: 'x' } } };
+    renderAt('/admin');
+    await signInAttempt();
+    expect(await screen.findByText('Too many attempts. Wait a minute and try again.')).toBeTruthy();
   });
 
   it('reports an unavailable service when the answer is HTML', async () => {

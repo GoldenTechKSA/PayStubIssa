@@ -21,6 +21,8 @@ const KEY_LEN = 64;
 const SALT_LEN = 16;
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const MIN_PASSWORD = 12;
+// The sign-in route refuses anything longer (ADMIN_PASSWORD_MAX in src/admin/auth-service.ts; the test keeps them equal).
+const PASSWORD_MAX = 200;
 const ISSUER = 'PayStubIssa';
 const ACCOUNT = 'admin';
 
@@ -55,7 +57,22 @@ function otpauth(secret) {
 
 /** An error message, or null when the password is acceptable. */
 function checkPassword(password) {
-  return password.length < MIN_PASSWORD ? `The password must be at least ${MIN_PASSWORD} characters.` : null;
+  if (password.length < MIN_PASSWORD) return `The password must be at least ${MIN_PASSWORD} characters.`;
+  if (password.length > PASSWORD_MAX) return `The password must be at most ${PASSWORD_MAX} characters, the longest sign-in accepts.`;
+  return null;
+}
+
+/**
+ * One typed character of the hidden prompt: the new buffer plus, when relevant, done, cancel or a
+ * warning. Control characters (below a space, which includes the escape that starts an arrow-key
+ * sequence) are refused instead of being appended.
+ */
+function applyKey(buf, ch) {
+  if (ch === '\r' || ch === '\n' || ch === '\u0004') return { buf, done: true };
+  if (ch === '\u0003') return { buf, cancel: true };
+  if (ch === '\u007f' || ch === '\b') return { buf: buf.slice(0, -1) };
+  if (ch < ' ') return { buf, warn: 'A control or arrow key was ignored. Type or paste the password again.' };
+  return { buf: buf + ch };
 }
 
 /** Reads one line from the terminal without echoing it. */
@@ -76,10 +93,16 @@ function readHidden(prompt) {
     };
     const onData = (chunk) => {
       for (const ch of chunk) {
-        if (ch === '\r' || ch === '\n' || ch === '\u0004') return finish(resolve, buf);
-        if (ch === '\u0003') return finish(reject, new Error('Cancelled.'));
-        if (ch === '\u007f' || ch === '\b') buf = buf.slice(0, -1);
-        else buf += ch;
+        const r = applyKey(buf, ch);
+        if (r.done) return finish(resolve, buf);
+        if (r.cancel) return finish(reject, new Error('Cancelled.'));
+        if (r.warn) {
+          // Start over and drop the rest of this chunk: an arrow key arrives as ESC [ A in one piece.
+          buf = '';
+          process.stderr.write(`\n${r.warn}\n${prompt}`);
+          break;
+        }
+        buf = r.buf;
       }
     };
     stdin.on('data', onData);
@@ -114,7 +137,7 @@ async function main() {
   return 0;
 }
 
-module.exports = { makeHash, makeSecret, otpauth, checkPassword, main, ISSUER, ACCOUNT };
+module.exports = { makeHash, makeSecret, otpauth, checkPassword, applyKey, PASSWORD_MAX, main, ISSUER, ACCOUNT };
 
 if (require.main === module) {
   main().then(

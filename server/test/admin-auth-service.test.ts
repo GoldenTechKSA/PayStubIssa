@@ -207,6 +207,54 @@ describe('AdminAuthService', () => {
     expect(svc.recentAudit(10).map(r => r.orderId)).toEqual(['new']);
   });
 
+  describe('global lockout and known addresses', () => {
+    const DAY = 24 * 60 * MIN;
+    const signedInDaysAgo = (ip: string, days: number) => {
+      const keep = nowMs;
+      nowMs = keep - days * DAY;
+      tryLogin({ ip });
+      nowMs = keep;
+    };
+    const trip = () => {
+      for (let i = 0; i < 30; i++) wrong(`other${i}`);
+    };
+
+    it('refuses a never-seen address while the global rule is tripped', () => {
+      trip();
+      fail(() => tryLogin({ ip: 'stranger' }), 429);
+    });
+
+    it('lets an address with a sign-in 29 days ago through the global rule', () => {
+      signedInDaysAgo('home', 29);
+      trip();
+      expect(() => tryLogin({ ip: 'home' })).not.toThrow();
+    });
+
+    it('refuses an address whose last sign-in was 31 days ago', () => {
+      signedInDaysAgo('home', 31);
+      trip();
+      fail(() => tryLogin({ ip: 'home' }), 429);
+    });
+
+    it('still locks the exempt address after its own 5 failures, and audits it', () => {
+      signedInDaysAgo('home', 1);
+      for (let i = 0; i < 5; i++) wrong('home');
+      fail(() => tryLogin({ ip: 'home' }), 429);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM admin_audit WHERE event = 'locked_out'").get()).toEqual({ n: 1 });
+    });
+
+    it('keeps a sign-in row younger than the exemption window through the audit prune', () => {
+      signedInDaysAgo('home', 29);
+      svc.prune();
+      expect(db.prepare("SELECT COUNT(*) AS n FROM admin_audit WHERE event = 'login_ok'").get()).toEqual({ n: 1 });
+    });
+  });
+
+  it('prints the order-viewed code from the audit path only', () => {
+    svc.audit('order_viewed', { orderId: 'o1' });
+    expect(lines).toEqual([S.ADMIN_ORDER_VIEWED.code]);
+  });
+
   it('leaves no secret in audit rows', () => {
     const { token } = tryLogin();
     const dump = JSON.stringify(db.prepare('SELECT * FROM admin_audit').all());

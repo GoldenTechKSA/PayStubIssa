@@ -45,11 +45,14 @@ function feeOf(captureJson: any): number | null {
 }
 
 function buyerOf(captureJson: any): OrderFacts['buyer'] {
-  const payer = captureJson?.payer;
-  if (!payer || typeof payer !== 'object') return null;
-  const name = [str(payer.name?.given_name), str(payer.name?.surname)].filter(Boolean).join(' ');
-  const buyer = { name: name || null, email: str(payer.email_address) };
-  return buyer.name || buyer.email ? buyer : null;
+  // Order search matches both places, so the order page must read both.
+  const from = (who: any): OrderFacts['buyer'] => {
+    if (!who || typeof who !== 'object') return null;
+    const name = [str(who.name?.given_name), str(who.name?.surname)].filter(Boolean).join(' ');
+    const buyer = { name: name || null, email: str(who.email_address) };
+    return buyer.name || buyer.email ? buyer : null;
+  };
+  return from(captureJson?.payer) ?? from(captureJson?.payment_source?.paypal);
 }
 
 export const isCorrectionRow = (row: OrderRow): boolean => row.paypal_env === 'none' || row.corrects_order_id !== null;

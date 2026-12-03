@@ -211,6 +211,7 @@ describe('Sales page', () => {
     await open();
     const link = screen.getByRole('link', { name: 'Export CSV' });
     expect(link.getAttribute('href')).toBe(adminApi.ordersCsvUrl('30d'));
+    expect(link.hasAttribute('download')).toBe(true);
   });
 
   it('offers 7d, 30d, 90d, 12m and all time, and refetches on a choice', async () => {

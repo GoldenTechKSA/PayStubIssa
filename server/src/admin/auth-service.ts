@@ -6,6 +6,9 @@ import type { Props } from '../telemetry/scrub';
 import { verifyPassword } from './password';
 import { verifyTotp } from './totp';
 
+/** The longest password sign-in accepts; the sign-in route and scripts/admin-setup.js use the same number. */
+export const ADMIN_PASSWORD_MAX = 200;
+
 export type AuditEvent = 'login_ok' | 'login_failed' | 'locked_out' | 'logout' | 'order_viewed';
 
 export interface AuditRow {
@@ -39,9 +42,11 @@ const IP_WINDOW_MS = 15 * MIN_MS;
 const GLOBAL_MAX_FAILURES = 30;
 const GLOBAL_WINDOW_MS = 60 * MIN_MS;
 const LOCK_MS = 15 * MIN_MS;
+/** An address with a sign-in this recent is exempt from the global rule (never from its own per-address rule). */
+const KNOWN_ADDRESS_DAYS = 30;
+/** Must stay at or under the audit retention, so the sign-in row that grants the exemption is never pruned early. */
 const AUDIT_RETENTION_DAYS = 90;
 const USER_AGENT_MAX = 256;
-const PASSWORD_MAX = 1024;
 const LAST_STEP_KEY = 'totp_last_step';
 
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
@@ -69,7 +74,7 @@ export class AdminAuthService {
     // Evaluate both factors every time so timing does not reveal which one was wrong.
     // An over-long password is an ordinary failure, refused without hashing (scrypt time grows with length).
     const password = String(input.password ?? '');
-    const passwordOk = password.length <= PASSWORD_MAX && verifyPassword(password, this.deps.passwordHash);
+    const passwordOk = password.length <= ADMIN_PASSWORD_MAX && verifyPassword(password, this.deps.passwordHash);
     const step = verifyTotp(this.deps.totpSecret, String(input.code ?? ''), nowMs, this.lastStep());
     if (!passwordOk || step === null) {
       this.audit('login_failed', who);
@@ -126,6 +131,8 @@ export class AdminAuthService {
     this.deps.db
       .prepare('INSERT INTO admin_audit (at, event, ip, user_agent, order_id) VALUES (?, ?, ?, ?, ?)')
       .run(this.now().toISOString(), event, who.ip ?? null, clip(who.userAgent), who.orderId ?? null);
+    // The one emit site for the order-viewed code; the printed line carries no order id.
+    if (event === 'order_viewed') this.log(S.ADMIN_ORDER_VIEWED);
   }
 
   recentAudit(limit: number): AuditRow[] {
@@ -177,7 +184,16 @@ export class AdminAuthService {
       const nth = Date.parse(rows[max - 1].at);
       return last - nth <= windowMs && nowMs < last + LOCK_MS;
     };
-    return tripped(IP_MAX_FAILURES, IP_WINDOW_MS, true) || tripped(GLOBAL_MAX_FAILURES, GLOBAL_WINDOW_MS, false);
+    if (tripped(IP_MAX_FAILURES, IP_WINDOW_MS, true)) return true;
+    // An address that signed in within the last 30 days is not held by the global rule, so a
+    // stranger cannot keep the owner out by failing from other addresses.
+    return tripped(GLOBAL_MAX_FAILURES, GLOBAL_WINDOW_MS, false) && !this.isKnownAddress(ip, nowMs);
+  }
+
+  private isKnownAddress(ip: string | null, nowMs: number): boolean {
+    if (ip === null) return false;
+    const since = new Date(nowMs - KNOWN_ADDRESS_DAYS * DAY_MS).toISOString();
+    return this.deps.db.prepare("SELECT 1 FROM admin_audit WHERE event = 'login_ok' AND ip = ? AND at >= ? LIMIT 1").get(ip, since) !== undefined;
   }
 }
 

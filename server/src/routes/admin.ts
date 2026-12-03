@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import rateLimit from 'express-rate-limit';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import type { AdminAuthService } from '../admin/auth-service';
+import { ADMIN_PASSWORD_MAX, type AdminAuthService } from '../admin/auth-service';
 import { BadCursorError, listOrders, orderDetail, ordersCsv } from '../admin/metrics/orders';
 import { overview } from '../admin/metrics/overview';
 import { salesSummary } from '../admin/metrics/sales';
@@ -38,7 +38,7 @@ export interface AdminDeps {
 }
 
 const loginSchema = z.object({
-  password: z.string().min(1).max(200),
+  password: z.string().min(1).max(ADMIN_PASSWORD_MAX),
   code: z.string().regex(/^\d{6}$/),
 });
 

@@ -107,6 +107,12 @@ describe('listOrders', () => {
 });
 
 describe('orderDetail', () => {
+  it('falls back to payment_source.paypal for the buyer when payer is absent', () => {
+    const db = fresh();
+    const o = seedOrder(db, { capture: { purchase_units: [], payment_source: { paypal: { email_address: 'wallet@example.com', name: { given_name: 'Sam', surname: 'Roe' } } } } });
+    expect(orderDetail(db, ctx, o.id)!.buyer).toEqual({ name: 'Sam Roe', email: 'wallet@example.com' });
+  });
+
   it('shows the buyer of a browser order, none for a webhook order or a correction', () => {
     const db = fresh();
     const browser = seedOrder(db, { qty: 2, unitCents: 799, coupon_code: 'SAVE', discountCents: 100, meta: { templateKey: 'template-simple', termsVersion: 'v1' }, capture: { purchase_units: [], ...payer } });

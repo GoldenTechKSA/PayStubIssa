@@ -68,7 +68,7 @@ export default function SalesPage() {
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
         <Typography variant="h4" component="h1">Sales</Typography>
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
-          <Link href={adminApi.ordersCsvUrl(range)}>Export CSV</Link>
+          <Link href={adminApi.ordersCsvUrl(range)} download>Export CSV</Link>
           <RangePicker options={RANGES} value={range} onChange={setRange} />
         </Box>
       </Box>

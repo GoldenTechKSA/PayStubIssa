@@ -3,9 +3,9 @@
  *   server/src/admin/types.ts        (Delta, DayPoint, NamedCount, SalesResponse)
  *   server/src/admin/time.ts         (RangeKey)
  *   server/src/admin/order-facts.ts  (OrderState)
- *   server/src/admin/orders.ts       (OrderListItem, OrdersListResponse, OrderDetailResponse)
+ *   server/src/admin/metrics/orders.ts (OrderListItem, OrdersListResponse, OrderDetailResponse)
  *   server/src/admin/metrics/overview.ts and attention.ts (OverviewResponse, AttentionItem)
- * The orders and overview files may not exist yet; their shapes follow the plan's briefs.
+ * These are hand-kept copies, so the server file and this one must change together.
  */
 export type RangeKey = 'today' | '7d' | '30d' | '90d' | '12m' | 'all';
 

@@ -6,7 +6,9 @@ import { useAdminAuth } from './admin-auth';
 function messageFor(e: unknown): string {
   if (e instanceof AdminApiError) {
     if (e.status === 401) return 'Sign-in failed. Check your password and code.';
-    if (e.status === 429) return 'Too many attempts. Try again in 15 minutes.';
+    if (e.status === 429) {
+      return e.code === 'ADMIN_LOCKED' ? 'Too many attempts. Try again in 15 minutes.' : 'Too many attempts. Wait a minute and try again.';
+    }
     return e.message;
   }
   return 'Sign-in failed. Try again.';
