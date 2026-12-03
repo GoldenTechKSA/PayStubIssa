@@ -43,6 +43,7 @@ export function wireAdmin(
       siteOrigins: ['https://paystubissa.com', 'https://staging.paystubissa.com', ...(production ? [] : ['http://localhost:3000'])],
       secureCookie: production,
       idleMinutes: config.ADMIN_SESSION_IDLE_MINUTES,
+      webhookConfigured: config.PAYPAL_WEBHOOK_ID !== undefined,
       maxHours: config.ADMIN_SESSION_MAX_HOURS,
     };
     const prune = () => {

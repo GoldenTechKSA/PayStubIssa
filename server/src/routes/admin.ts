@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { AdminAuthService } from '../admin/auth-service';
 import { BadCursorError, listOrders, orderDetail, ordersCsv } from '../admin/metrics/orders';
+import { overview } from '../admin/metrics/overview';
 import { salesSummary } from '../admin/metrics/sales';
 import { ORDER_FILTERS, type OrderFilter } from '../admin/types';
 import { RANGE_KEYS, type RangeKey } from '../admin/time';
@@ -28,6 +29,8 @@ export interface AdminDeps {
   siteOrigins: string[];
   secureCookie: boolean;
   idleMinutes: number;
+  /** Whether PAYPAL_WEBHOOK_ID is set (the same source as /api/health). */
+  webhookConfigured: boolean;
   /** Absolute session lifetime, which is also the cookie's Max-Age. */
   maxHours: number;
   /** Test-only hook: routes mounted behind the sign-in guard. Real routes live in this file. */
@@ -131,6 +134,10 @@ export function adminRouter(deps: AdminDeps | null): express.Router {
     if (typeof raw !== 'string' || !RANGE_KEYS.includes(raw as RangeKey)) throw new HttpError(400, 'BAD_RANGE', 'Unknown range.');
     return raw as RangeKey;
   };
+
+  router.get('/overview', (req, res) => {
+    res.json(overview(deps.readDb, deps.ctx, rangeOf(req.query.range ?? '30d'), { webhookConfigured: deps.webhookConfigured, audit: auth.recentAudit(200) }));
+  });
 
   router.get('/orders', (req, res) => {
     const filter = req.query.filter ?? 'all';

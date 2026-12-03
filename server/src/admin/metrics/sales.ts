@@ -151,6 +151,13 @@ function correctionCodes(db: Database.Database, bounds: RangeBounds, nowIso: str
   };
 }
 
+/** The Sales page's dispute figures for the three full months before now (the window does not depend on the range). */
+export function disputeWindow(db: Database.Database, ctx: AdminCtx): SalesResponse['dispute'] {
+  const now = ctx.now();
+  const bounds = rangeBounds('today', now, ctx.tz);
+  return disputeSection(loadOrders(db, threeFullMonthsBefore(now, ctx.tz).from), ctx, bounds, null);
+}
+
 function disputeSection(orders: OrderRow[], ctx: AdminCtx, bounds: RangeBounds, refundRate: number | null): SalesResponse['dispute'] {
   const win = threeFullMonthsBefore(ctx.now(), ctx.tz);
   const sold = paidIn(orders, ctx, win.from, win.to);

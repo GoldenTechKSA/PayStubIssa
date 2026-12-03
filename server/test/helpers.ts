@@ -166,6 +166,7 @@ export function makeAdmin(db: Database.Database, overrides: Partial<AdminDeps> =
     siteOrigins: ['https://paystubissa.com'],
     secureCookie: false,
     idleMinutes: 30,
+    webhookConfigured: true,
     maxHours: 12,
     ...overrides,
   };

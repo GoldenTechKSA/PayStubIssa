@@ -103,3 +103,30 @@ export interface OrderDetailResponse {
   webhookEvents: { at: string; eventType: string; outcome: string; cents: number | null }[];
   correctionCommand: string;
 }
+
+export type AttentionLevel = 'critical' | 'serious' | 'warning';
+export interface AttentionItem {
+  level: AttentionLevel;
+  /** Stable and unique per item, usable as a list key. */
+  key: string;
+  text: string;
+  link: { section: 'orders' | 'sales' | 'operations'; orderId?: string } | null;
+}
+
+export interface OverviewResponse {
+  range: RangeKey;
+  attention: AttentionItem[];
+  revenueCents: Delta;
+  paidOrders: Delta;
+  /** null for ranges over 90 days (visitor data is kept for 90 days). */
+  visitors: Delta | null;
+  conversion: { rate: number | null; buyers: number; visitors: number };
+  averageOrderCents: number | null;
+  stubsPerOrder: number | null;
+  refundedCents: number;
+  refundedOrders: number;
+  revenueByDay: DayPoint[];
+  funnel: { stage: 'visited' | 'started' | 'review' | 'paypal' | 'paid'; sessions: number }[] | null;
+  /** The five newest visible orders. */
+  latestOrders: OrderListItem[];
+}

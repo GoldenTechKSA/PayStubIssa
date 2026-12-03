@@ -111,6 +111,13 @@ function downloadedFor(db: Database.Database, ids: string[]): Map<string, boolea
   return out;
 }
 
+/** Paid orders captured since `since` (and over an hour ago) whose payment session never printed or downloaded. */
+export function notDownloadedSince(db: Database.Database, ctx: AdminCtx, since: string): OrderRow[] {
+  return db
+    .prepare(`SELECT o.* FROM orders o WHERE ${VISIBLE} AND (${FILTER_SQL.not_downloaded}) AND o.captured_at >= @since ORDER BY o.captured_at DESC`)
+    .all({ env: ctx.paypalEnv, hourAgo: new Date(ctx.now().getTime() - HOUR_MS).toISOString(), since }) as OrderRow[];
+}
+
 export function listOrders(
   db: Database.Database,
   ctx: AdminCtx,
