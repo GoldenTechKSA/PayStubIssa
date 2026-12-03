@@ -157,6 +157,19 @@ describe('admin router', () => {
     expect(res.headers['cache-control']).toBe('no-store');
   });
 
+  it('reports on /api/health whether the admin area is really on', async () => {
+    expect((await request(boot({ admin: true }).app).get('/api/health')).body.admin).toBe(true);
+    const { service, paypal, db } = makeService();
+    const app = createApp({
+      config: { ...testConfig, adminConfigured: true },
+      orders: service,
+      telemetry: makeTelemetry(db).telemetry,
+      webhooks: makeWebhooks(db, paypal),
+      admin: null,
+    });
+    expect((await request(app).get('/api/health')).body.admin).toBe(false);
+  });
+
   it('sends Cache-Control: no-store on every admin response', async () => {
     const b = boot({ admin: true });
     const cookie = cookieOf(await signIn(b));
@@ -169,7 +182,9 @@ describe('admin router', () => {
       await request(b.app).post('/api/admin/auth/logout').set('Cookie', cookie),
       await request(boot({ admin: false }).app).get('/api/admin/auth/session'),
     ];
-    responses.push(await signIn(b, { Origin: 'https://evil.example' }));
+    const forbidden = await signIn(b, { Origin: 'https://evil.example' });
+    expect(forbidden.status).toBe(403);
+    responses.push(forbidden);
     for (let i = 0; i < 60; i++) await request(b.app).get('/api/admin/auth/session');
     const limited = await request(b.app).get('/api/admin/auth/session');
     expect(limited.status).toBe(429);
