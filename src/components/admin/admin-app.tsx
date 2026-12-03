@@ -6,6 +6,7 @@ import { AdminShell } from './admin-shell';
 import { SignInForm } from './sign-in-form';
 import OverviewPage from './overview-page';
 import SalesPage from './sales-page';
+import VisitorsPage from './visitors-page';
 import OrdersPage from './orders-page';
 import OrderPage from './order-page';
 
@@ -21,6 +22,7 @@ function Gate() {
       <Routes>
         <Route index element={<OverviewPage />} />
         <Route path="sales" element={<SalesPage />} />
+        <Route path="visitors" element={<VisitorsPage />} />
         <Route path="orders" element={<OrdersPage />} />
         <Route path="orders/:id" element={<OrderPage />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />

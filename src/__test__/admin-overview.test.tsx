@@ -63,6 +63,7 @@ const FIXTURE: OverviewResponse = {
     { id: 'ord_9', at: '2026-11-03T18:00:00Z', stubs: 2, cents: 1598, state: 'paid', downloaded: true },
     { id: 'ord_8', at: '2026-11-02T18:00:00Z', stubs: 1, cents: 899, state: 'refunded', downloaded: null },
   ],
+  buyersBySource: null,
 };
 
 function renderAt(path: string) {
@@ -90,6 +91,24 @@ beforeEach(() => {
 });
 
 describe('Overview page', () => {
+  it('shows where buyers came from when the server sends it, and nothing when it does not', async () => {
+    serve({
+      ...FIXTURE,
+      buyersBySource: [{ source: 'google', label: 'Google', sessions: 50, started: 20, buyers: 4, revenueCents: 7000 }],
+    });
+    renderAt('/admin');
+    expect(await screen.findByText('Where buyers came from')).toBeTruthy();
+    expect(screen.getByText('Google')).toBeTruthy();
+    expect(screen.getByText(formatCents(7000))).toBeTruthy();
+  });
+
+  it('leaves the buyers card out when buyersBySource is null', async () => {
+    serve();
+    renderAt('/admin');
+    await screen.findByText(formatCents(FIXTURE.revenueCents.value));
+    expect(screen.queryByText('Where buyers came from')).toBeNull();
+  });
+
   it('shows six tiles with formatted values and no arrow when there is no earlier figure', async () => {
     serve();
     renderAt('/admin');

@@ -74,6 +74,7 @@ const DETAIL: OrderDetailResponse = {
     { at: '2026-11-03T17:40:00Z', code: 1001, text: 'Opened the site' },
     { at: '2026-11-03T17:45:00Z', code: 1002, text: 'Reached review' },
   ],
+  cameFrom: null,
   webhookEvents: [],
   correctionCommand: 'node scripts/correction-code.js ord_1',
 };
@@ -313,6 +314,20 @@ describe('Order page', () => {
     expect(b).toBeGreaterThan(a);
     expect(items[a]).toContain(formatWhen('2026-11-03T17:40:00Z', 'America/Los_Angeles'));
     expect(document.title).not.toContain('Pat');
+  });
+
+  it('shows where the visit came from when known, and nothing when not', async () => {
+    serveOrder({ ...DETAIL, cameFrom: { sourceLabel: 'Google', device: 'phone' } });
+    renderAt('/admin/orders/ord_1');
+    expect(await screen.findByText('Came from')).toBeTruthy();
+    expect(screen.getByText('Google, phone')).toBeTruthy();
+  });
+
+  it('leaves out "Came from" without a visit row', async () => {
+    serveOrder();
+    renderAt('/admin/orders/ord_1');
+    await screen.findByText(/Pat Buyer/);
+    expect(screen.queryByText('Came from')).toBeNull();
   });
 
   it('says so when the buyer is not recorded', async () => {

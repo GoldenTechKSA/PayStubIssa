@@ -1,5 +1,5 @@
 import type {
-  OrderDetailResponse, OrdersListResponse, OverviewResponse, RangeKey, SalesResponse,
+  Device, OrderDetailResponse, OrdersListResponse, OverviewResponse, RangeKey, SalesResponse, VisitorsResponse,
 } from './api-types';
 
 export class AdminApiError extends Error {
@@ -60,6 +60,12 @@ export const adminApi = {
   logout: () => request<void>('/auth/logout', { method: 'POST' }, { signIn: true }),
   overview: (range: RangeKey) => request<OverviewResponse>(`/overview?range=${encodeURIComponent(range)}`),
   sales: (range: RangeKey) => request<SalesResponse>(`/sales?range=${encodeURIComponent(range)}`),
+  visitors: (range: RangeKey, f: { device?: Device; source?: string } = {}) => {
+    const p = new URLSearchParams({ range });
+    if (f.device) p.set('device', f.device);
+    if (f.source) p.set('source', f.source);
+    return request<VisitorsResponse>(`/visitors?${p.toString()}`);
+  },
   orders: (q: { filter: string; q?: string; cursor?: string }) => {
     const p = new URLSearchParams({ filter: q.filter });
     if (q.cursor) p.set('cursor', q.cursor);

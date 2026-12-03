@@ -6,10 +6,10 @@ import { useAdminAuth } from './admin-auth';
 const LINKS = [
   { to: '/admin', label: 'Overview', end: true },
   { to: '/admin/sales', label: 'Sales', end: false },
+  { to: '/admin/visitors', label: 'Visitors', end: false },
   { to: '/admin/orders', label: 'Orders', end: false },
 ];
 const SOON = [
-  { label: 'Visitors', note: 'Coming in stage 2' },
   { label: 'Funnel', note: 'Coming in stage 2' },
   { label: 'Operations', note: 'Coming in stage 3' },
 ];

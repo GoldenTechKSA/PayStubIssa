@@ -112,6 +112,15 @@ function OverviewBody({ data, tz }: { data: OverviewResponse; tz: string }) {
           )}
         </Paper>
       </Box>
+      {data.buyersBySource && (
+        <Paper variant="outlined" sx={{ p: 2 }}>
+          <Typography variant="h6" component="h2" sx={{ mb: 1 }}>Where buyers came from</Typography>
+          <BarTable
+            rows={data.buyersBySource.map(s => ({ name: s.label, count: s.buyers, secondary: formatCents(s.revenueCents) }))}
+            emptyText="No paid orders from tracked visits yet."
+          />
+        </Paper>
+      )}
     </>
   );
 }

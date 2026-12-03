@@ -5,9 +5,12 @@
  *   server/src/admin/order-facts.ts  (OrderState)
  *   server/src/admin/metrics/orders.ts (OrderListItem, OrdersListResponse, OrderDetailResponse)
  *   server/src/admin/metrics/overview.ts and attention.ts (OverviewResponse, AttentionItem)
+ *   server/src/admin/types.ts        (SourceRow, VisitorsResponse), server/src/admin/visit-classify.ts (Device)
  * These are hand-kept copies, so the server file and this one must change together.
  */
 export type RangeKey = 'today' | '7d' | '30d' | '90d' | '12m' | 'all';
+
+export type Device = 'phone' | 'tablet' | 'desktop' | 'unknown';
 
 export type OrderState = 'paid' | 'created' | 'failed' | 'refunded' | 'reversed' | 'disputed' | 'correction';
 
@@ -107,6 +110,8 @@ export interface OrderDetailResponse {
   correctionCodes: { code: string; createdAt: string; expiresAt: string; usedAt: string | null }[];
   /** null when no telemetry remains for the order's session. */
   timeline: TimelineItem[] | null;
+  /** Where the buyer's visit came from and on what kind of device; null when no visit row remains for the order's session. */
+  cameFrom: { sourceLabel: string; device: Device } | null;
   webhookEvents: { at: string; eventType: string; outcome: string; cents: number | null }[];
   /** 'node scripts/correction-code.js <id>' */
   correctionCommand: string;
@@ -135,4 +140,64 @@ export interface OverviewResponse {
   revenueByDay: DayPoint[];
   funnel: { stage: 'visited' | 'started' | 'review' | 'paypal' | 'paid'; sessions: number }[] | null;
   latestOrders: OrderListItem[];
+  /** Paid orders by where the visit came from, largest revenue first (sources with no order are left out); null for ranges over 90 days. */
+  buyersBySource: SourceRow[] | null;
+}
+
+/** One traffic source (or campaign) over the range. Same fields from raw events (up to 90 days) and from the permanent totals. */
+export interface SourceRow {
+  /** 'campaign:<tag>' | 'google' | ... | 'direct' | 'unknown' | 'other'. Lower-case, from a fixed alphabet. */
+  source: string;
+  /** Display text for `source`. */
+  label: string;
+  /** Visits (sessions) that came from it. */
+  sessions: number;
+  /** Of those, sessions that opened the wizard. */
+  started: number;
+  /** Paid orders attributed to it (each order counts once, on the day it was captured). */
+  buyers: number;
+  revenueCents: number;
+}
+
+export interface VisitorsResponse {
+  range: RangeKey;
+  /** true for 12m and all: read from the permanent daily totals; the device and source filters are not available then. */
+  fromRollup: boolean;
+  /** partial: some days in the range have no totals row (never written, or events deleted before they were totalled). Raw ranges are never partial. */
+  partial: boolean;
+  /** First local day with source and device data, when it falls inside the range and the range starts earlier; days before it have none. Raw: the first visit row. Totals: the first day with a named source in the permanent totals (visit rows are deleted at retention). */
+  untrackedBefore: string | null;
+  /** Distinct visitors (raw: across the range; totals: the sum of the calendar months' distinct visitors, so a person seen in two months counts twice). `previous` is null when any month of the previous period has no figure. */
+  visitors: Delta;
+  /**
+   * true when the 12m/all `visitors` figure is incomplete: some calendar month in the range has no stored monthly figure and counts as 0
+   * (the previous-period figure is null instead when any of its months lacks one). That figure is a sum of monthly distinct visitors,
+   * so a person seen in two months counts in both. Always false for raw ranges.
+   */
+  visitorsPartial: boolean;
+  sessions: number;
+  /** Visitors with no earlier event on record. */
+  newVisitors: number;
+  /** visitors minus newVisitors, never below 0. */
+  returningVisitors: number;
+  /** Page views per session; null with no sessions. */
+  pagesPerSession: number | null;
+  /** Median time between a session's first and last event, over sessions with two or more events; null from totals or with none. */
+  medianSessionSeconds: number | null;
+  /** Sessions that viewed one page or fewer and never entered the wizard, out of all sessions. */
+  onePageShare: { count: number; of: number };
+  /** Buyers (visitors of a paid session) already seen before the range began, out of all buyers; null from totals. */
+  returningBuyers: { count: number; of: number } | null;
+  /** One point per local day; from totals one point per month with day = 'YYYY-MM' (visitors = that month's distinct visitors). `started` = sessions that opened the wizard. */
+  byDay: { day: string; visitors: number; started: number }[];
+  /** Only devices with sessions or orders, in the order phone, tablet, desktop, unknown. */
+  devices: { device: Device; sessions: number; buyers: number }[];
+  /** Sessions started per local hour 0-23, by their first event; null from totals. */
+  hours: number[] | null;
+  /** Sources other than campaigns, most sessions first. From totals, a source with fewer than 3 sessions on a day is inside `other`. */
+  sources: SourceRow[];
+  /** Sources that start with 'campaign:', most sessions first. */
+  campaigns: SourceRow[];
+  /** The app's pages ('other' for any path it does not know), most views first. `exits` = sessions whose last page view it was; null from totals. */
+  pages: { path: string; views: number; landings: number; exits: number | null }[];
 }
