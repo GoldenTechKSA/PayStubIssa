@@ -78,6 +78,9 @@ describe('legal copy: a paid document is final, corrections come by code', () =>
   it('the Privacy Policy describes the traffic source and the permanent daily totals', () => {
     const t = textOf(<PrivacyPolicy />);
     expect(t).toMatch(/the website that referred you \(its domain name only\), any campaign tags in the link you followed, the first page you opened/);
+    // The [1006] event's automated flag (navigator.webdriver) is named in both lists of what is collected.
+    expect(t).toMatch(/first page you opened, whether you are on a phone, tablet or computer, whether your browser identifies itself as automated, and timestamps/);
+    expect(t).toMatch(/the first page you opened, whether you are on a phone, tablet or computer, and whether your browser identifies itself as automated\./);
     expect(t).toMatch(/Before deletion they are reduced to daily totals for each referring website, campaign tag, page and device type \(for example, how many visits came from a search engine, or how many orders followed\) that contain no email address, visitor identifier or order identifier; we keep those totals\./);
     expect(t).not.toMatch(/cannot be traced/i);
     expect(t).not.toMatch(/contain no name/i);

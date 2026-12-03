@@ -128,7 +128,8 @@ const PrivacyPolicy = () => (
             confirmation, whether a discount code was accepted (never the code itself), whether a payment
             succeeded or failed with its PayPal order id, the number of stubs and amount paid, your browser type,
             the website that referred you (its domain name only), any campaign tags in the link you followed, the
-            first page you opened, whether you are on a phone, tablet or computer, and timestamps
+            first page you opened, whether you are on a phone, tablet or computer, whether your browser identifies
+            itself as automated, and timestamps
           </td>
           <td>
             <strong>Yes</strong> — on our server, for up to 90 days. Before deletion they are reduced to daily
@@ -203,7 +204,8 @@ const PrivacyPolicy = () => (
       discount code was accepted or rejected (never the code itself), whether a payment succeeded, failed or was
       cancelled (with its PayPal order id, the number of stubs and the amount), print and PDF actions,
       JavaScript errors, page load time, the website that referred you (its domain name only), any campaign tags
-      in the link you followed, the first page you opened, and whether you are on a phone, tablet or computer.
+      in the link you followed, the first page you opened, whether you are on a phone, tablet or computer, and
+      whether your browser identifies itself as automated.
       Each event carries a random identifier stored in your browser so
       that repeat visits can be grouped; it is not linked to your name or email unless you make a purchase. An
       order is then associated with the activity of the visit it was made in, so that we can see what happened if
