@@ -14,6 +14,7 @@ const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const DASH = '—';
 
 /** A rate the server worked out, shown as a percent through the shared formatter; null stays a dash. */
+// The 10000 denominator is far above formatRate's minimum sample, so it never answers with a dash by itself.
 function percent(rate: number | null): string {
   return rate === null ? DASH : formatRate(Math.round(rate * 10000), 10000, 1);
 }
@@ -99,8 +100,9 @@ function SalesBody({ data, titles }: { data: SalesResponse; titles: Record<strin
           hint={`${data.refundedOrders} ${data.refundedOrders === 1 ? 'order' : 'orders'}`}
         />
         <StatTile
-          label="Net sales" value={formatCents(data.netCents)}
-          hint={data.feesCents === null ? 'before PayPal fees' : `PayPal fees ${formatCents(data.feesCents)}`}
+          label="Net sales"
+          value={formatCents(data.feesCents === null ? data.netCents : data.netCents - data.feesCents)}
+          hint={data.feesCents === null ? 'before PayPal fees' : `after PayPal fees of ${formatCents(data.feesCents)}`}
         />
         <StatTile
           label="Paid orders" value={data.paidOrders.value} delta={data.paidOrders}

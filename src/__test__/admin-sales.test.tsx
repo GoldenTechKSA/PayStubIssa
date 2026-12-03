@@ -124,8 +124,11 @@ describe('Sales page', () => {
   });
 
   it('shows a PayPal fees line when fees are known', async () => {
-    await open({ ...FIXTURE, feesCents: 3999 });
+    const fees = 3999;
+    await open({ ...FIXTURE, feesCents: fees });
     const net = tile('Net sales');
+    expect(within(net).getByText(formatCents(FIXTURE.netCents - fees))).toBeTruthy();
+    expect(within(net).queryByText(formatCents(FIXTURE.netCents))).toBeNull();
     expect(within(net).queryByText('before PayPal fees')).toBeNull();
     expect(within(net).getByText(new RegExp('PayPal fees'))).toBeTruthy();
     expect(within(net).getByText(new RegExp(formatCents(3999).replace('$', '\\$')))).toBeTruthy();
