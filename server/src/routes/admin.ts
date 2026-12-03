@@ -142,9 +142,18 @@ export function adminRouter(deps: AdminDeps | null): express.Router {
   router.get('/orders', (req, res) => {
     const filter = req.query.filter ?? 'all';
     if (typeof filter !== 'string' || !ORDER_FILTERS.includes(filter as OrderFilter)) throw new HttpError(400, 'BAD_FILTER', 'Unknown filter.');
-    const { q, cursor } = req.query;
-    if ((q !== undefined && typeof q !== 'string') || (cursor !== undefined && typeof cursor !== 'string')) {
-      throw new HttpError(400, 'BAD_REQUEST', 'Bad query.');
+    const { cursor } = req.query;
+    // The search (an order id, a capture id or a buyer's email) never rides in the URL, which access logs keep.
+    if (req.query.q !== undefined) throw new HttpError(400, 'BAD_SEARCH', 'Send the search in the X-Admin-Search header.');
+    if (cursor !== undefined && typeof cursor !== 'string') throw new HttpError(400, 'BAD_REQUEST', 'Bad query.');
+    let q: string | undefined;
+    const header = req.get('x-admin-search');
+    if (header !== undefined) {
+      try {
+        q = decodeURIComponent(header);
+      } catch {
+        throw new HttpError(400, 'BAD_SEARCH', 'Bad search.');
+      }
     }
     try {
       res.json(listOrders(deps.readDb, deps.ctx, { filter: filter as OrderFilter, search: q, cursor }));

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert, Box, Button, Chip, Link, Skeleton, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
@@ -28,48 +28,73 @@ export default function OrdersPage() {
   const { tz } = useAdminAuth();
   const [params, setParams] = useSearchParams();
   const filter = FILTERS.some(f => f.value === params.get('filter')) ? (params.get('filter') as string) : 'all';
-  const q = (params.get('q') || '').trim();
+  const addressQ = (params.get('q') || '').trim();
 
-  const [text, setText] = useState(q);
+  // An email never goes in the address: that kind of search lives in this state only.
+  const [search, setSearch] = useState(addressQ.includes('@') ? '' : addressQ);
+  const [text, setText] = useState(search);
+  const written = useRef(addressQ.includes('@') ? '' : addressQ);
   const [items, setItems] = useState<OrderListItem[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [more, setMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const generation = useRef(0);
 
-  useEffect(() => { setText(q); }, [q]);
+  // Take an email out of the address (a link, a pasted URL), and follow Back/Forward to another search.
+  useEffect(() => {
+    if (addressQ.includes('@')) {
+      const p = new URLSearchParams(params);
+      p.delete('q');
+      setParams(p, { replace: true });
+      return;
+    }
+    if (addressQ === written.current) return;
+    written.current = addressQ;
+    setSearch(addressQ);
+    setText(addressQ);
+  }, [addressQ, params, setParams]);
 
   useEffect(() => {
     let alive = true;
+    const mine = ++generation.current;
     setError('');
+    setMoreFailed(false);
+    setMore(false);
     setLoaded(false);
     setItems([]);
     setCursor(null);
-    adminApi.orders({ filter, ...(q ? { q } : {}) }).then(
+    adminApi.orders({ filter, ...(search ? { q: search } : {}) }).then(
       r => { if (alive) { setItems(r.items); setCursor(r.nextCursor); setLoaded(true); } },
-      e => { if (alive) setError(e instanceof AdminApiError ? e.message : 'Could not load the orders.'); },
+      e => { if (alive && mine === generation.current) setError(e instanceof AdminApiError ? e.message : 'Could not load the orders.'); },
     );
     return () => { alive = false; };
-  }, [filter, q, attempt]);
+  }, [filter, search, attempt]);
 
   const retry = useCallback(() => setAttempt(a => a + 1), []);
 
   const update = (next: { filter?: string; q?: string }) => {
     const f = next.filter ?? filter;
-    const s = (next.q ?? q).trim();
+    const s = (next.q ?? search).trim();
     const p = new URLSearchParams();
     p.set('filter', f);
-    if (s) p.set('q', s);
+    if (s && !s.includes('@')) p.set('q', s);
+    written.current = s.includes('@') ? '' : s;
+    setSearch(s);
     setParams(p);
   };
 
   const loadMore = () => {
     if (!cursor || more) return;
+    const mine = generation.current;
     setMore(true);
     setError('');
-    adminApi.orders({ filter, ...(q ? { q } : {}), cursor }).then(
+    setMoreFailed(false);
+    adminApi.orders({ filter, ...(search ? { q: search } : {}), cursor }).then(
       r => {
+        if (mine !== generation.current) return;
         setItems(prev => {
           const seen = new Set(prev.map(i => i.id));
           return [...prev, ...r.items.filter(i => !seen.has(i.id))];
@@ -78,7 +103,9 @@ export default function OrdersPage() {
         setMore(false);
       },
       e => {
+        if (mine !== generation.current) return;
         setError(e instanceof AdminApiError ? e.message : 'Could not load more orders.');
+        setMoreFailed(true);
         setMore(false);
       },
     );
@@ -115,7 +142,7 @@ export default function OrdersPage() {
         />
       </Box>
       {error && (
-        <Alert severity="error" action={<Button color="inherit" size="small" onClick={loaded ? () => setError('') : retry}>Try again</Button>}>
+        <Alert severity="error" action={<Button color="inherit" size="small" onClick={moreFailed ? loadMore : retry}>Try again</Button>}>
           {error}
         </Alert>
       )}

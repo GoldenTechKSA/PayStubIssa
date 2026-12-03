@@ -12,13 +12,21 @@ import type { OrderDetailResponse, OrdersListResponse } from '../components/admi
 type Reply = { status: number; type?: string; body?: unknown };
 let routes: Record<string, Reply>;
 let calls: string[];
+let inits: any[];
+let pending: Array<(r: unknown) => void>;
 
+const hold = { next: false };
 const JSON_T = 'application/json';
 const SESSION = { signedIn: true, env: 'sandbox', tz: 'America/Los_Angeles', idleMinutes: 30 };
 
 function mockFetch() {
-  (global as any).fetch = jest.fn(async (url: string) => {
+  (global as any).fetch = jest.fn(async (url: string, init?: any) => {
     calls.push(String(url));
+    inits.push(init);
+    if (hold.next) {
+      hold.next = false;
+      await new Promise(res => pending.push(res as any));
+    }
     const path = String(url).split('?')[0];
     const r = routes[path] ?? { status: 404, type: JSON_T, body: { error: { code: 'NOT_FOUND', message: 'x' } } };
     return {
@@ -90,11 +98,18 @@ function renderAt(path: string) {
   );
 }
 const lastOrdersCall = () => calls.filter(c => c.includes('/orders?')).pop() as string;
+const lastSearchHeader = () => {
+  const i = calls.map((c, k) => (c.includes('/orders?') ? k : -1)).filter(k => k >= 0).pop() as number;
+  return inits[i]?.headers?.['X-Admin-Search'];
+};
 
 beforeEach(() => {
   window.localStorage.clear();
   routes = {};
   calls = [];
+  inits = [];
+  pending = [];
+  hold.next = false;
   mockFetch();
 });
 
@@ -117,6 +132,83 @@ describe('Orders list', () => {
     const third = screen.getByRole('link', { name: 'ORD33333' }).closest('tr') as HTMLElement;
     expect(within(third).getAllByText('—').length).toBeGreaterThan(0);
     expect(document.body.textContent).not.toContain('@');
+  });
+
+  it('keeps an email search out of the address and the URL, sending it in a header', async () => {
+    serveList();
+    renderAt('/admin/orders');
+    await screen.findByRole('link', { name: 'ORD12345' });
+    serveList({ items: [LIST.items[0]], nextCursor: null });
+    await userEvent.type(screen.getByRole('textbox'), 'pat@example.com{enter}');
+    await waitFor(() => expect(lastSearchHeader()).toBe(encodeURIComponent('pat@example.com')));
+    expect(lastOrdersCall()).not.toContain('@');
+    expect(lastOrdersCall()).not.toContain('%40');
+    expect(lastOrdersCall()).not.toContain('q=');
+    expect(screen.getByTestId('where').textContent).not.toContain('q=');
+    expect(screen.getByTestId('where').textContent).not.toContain('@');
+    const row = (await screen.findByRole('link', { name: 'ORD12345' })).closest('table') as HTMLElement;
+    expect(row.textContent).not.toContain('@');
+    // changing the filter keeps the email search, still out of the address
+    await userEvent.click(screen.getByRole('button', { name: 'Paid' }));
+    await waitFor(() => expect(lastOrdersCall()).toContain('filter=paid'));
+    expect(lastSearchHeader()).toBe(encodeURIComponent('pat@example.com'));
+    expect(screen.getByTestId('where').textContent).not.toContain('q=');
+  });
+
+  it('removes an email q found in the address and does not search for it', async () => {
+    serveList();
+    renderAt('/admin/orders?filter=paid&q=pat%40example.com');
+    await screen.findByRole('link', { name: 'ORD12345' });
+    await waitFor(() => expect(screen.getByTestId('where').textContent).not.toContain('q='));
+    expect(calls.filter(c => c.includes('/orders?')).every(c => !c.includes('@') && !c.includes('q='))).toBe(true);
+    expect(lastSearchHeader()).toBeUndefined();
+  });
+
+  it('puts an order id search in the address and still sends it in the header', async () => {
+    serveList();
+    renderAt('/admin/orders');
+    await screen.findByRole('link', { name: 'ORD12345' });
+    await userEvent.type(screen.getByRole('textbox'), 'ORD12345-abcdef{enter}');
+    await waitFor(() => expect(lastSearchHeader()).toBe('ORD12345-abcdef'));
+    expect(lastOrdersCall()).not.toContain('q=');
+    expect(screen.getByTestId('where').textContent).toContain('q=ORD12345-abcdef');
+  });
+
+  it('ignores a late Load more reply after the filter changed, and the new list can load more', async () => {
+    serveList();
+    renderAt('/admin/orders?filter=paid');
+    await screen.findByRole('link', { name: 'ORD12345' });
+    hold.next = true;
+    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    serveList({ items: [{ id: 'FAIL1111-x', at: '2026-11-01T18:00:00Z', stubs: 1, cents: 899, state: 'failed', downloaded: null }], nextCursor: 'CURF' });
+    await userEvent.click(screen.getByRole('button', { name: 'Failed' }));
+    await screen.findByRole('link', { name: 'FAIL1111' });
+    // the old request settles late with paid rows and another cursor
+    routes['/api/admin/orders'].body = { items: [{ id: 'STALE999-x', at: '2026-10-01T18:00:00Z', stubs: 1, cents: 899, state: 'paid', downloaded: true }], nextCursor: 'CURSTALE' };
+    pending[0](undefined);
+    await new Promise(r => setTimeout(r, 50));
+    expect(screen.queryByRole('link', { name: 'STALE999' })).toBeNull();
+    // Load more on the new list is enabled and uses the new cursor
+    const btn = screen.getByRole('button', { name: 'Load more' }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+    routes['/api/admin/orders'].body = { items: [], nextCursor: null };
+    await userEvent.click(btn);
+    await waitFor(() => expect(lastOrdersCall()).toContain('cursor=CURF'));
+  });
+
+  it('retries the load when Try again follows a failed Load more', async () => {
+    serveList();
+    renderAt('/admin/orders');
+    await screen.findByRole('link', { name: 'ORD12345' });
+    routes['/api/admin/orders'] = { status: 500, type: JSON_T, body: { error: { code: 'ADMIN_ERROR', message: 'Boom' } } };
+    await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('Boom')).toBeTruthy();
+    serveList({ items: [{ id: 'ORD55555-x', at: '2026-10-01T18:00:00Z', stubs: 1, cents: 899, state: 'paid', downloaded: true }], nextCursor: null });
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('link', { name: 'ORD55555' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'ORD12345' })).toBeTruthy();
+    expect(lastOrdersCall()).toContain('cursor=CUR2');
   });
 
   it('asks for the all filter first and each chip asks for its own filter, kept in the address', async () => {
@@ -143,12 +235,14 @@ describe('Orders list', () => {
     expect(screen.getByText('Exact order id, PayPal capture id or buyer email')).toBeTruthy();
     const box = screen.getByRole('textbox');
     await userEvent.type(box, '  CAP-123  {enter}');
-    await waitFor(() => expect(lastOrdersCall()).toContain('q=CAP-123'));
+    await waitFor(() => expect(lastSearchHeader()).toBe('CAP-123'));
     expect(lastOrdersCall()).toContain('filter=paid');
+    expect(lastOrdersCall()).not.toContain('q=');
     expect(screen.getByTestId('where').textContent).toContain('q=CAP-123');
     await userEvent.clear(box);
     await userEvent.type(box, '   {enter}');
-    await waitFor(() => expect(lastOrdersCall()).not.toContain('q='));
+    await waitFor(() => expect(lastSearchHeader()).toBeUndefined());
+    expect(screen.getByTestId('where').textContent).not.toContain('q=');
   });
 
   it('reads the filter and search from the address', async () => {
@@ -156,7 +250,7 @@ describe('Orders list', () => {
     renderAt('/admin/orders?filter=failed&q=abc');
     await screen.findByRole('link', { name: 'ORD12345' });
     expect(lastOrdersCall()).toContain('filter=failed');
-    expect(lastOrdersCall()).toContain('q=abc');
+    expect(lastSearchHeader()).toBe('abc');
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('abc');
   });
 
@@ -182,7 +276,7 @@ describe('Orders list', () => {
     expect(await screen.findByText('No orders match.')).toBeTruthy();
   });
 
-  it('shows an inline error with Try again, and returns to sign-in on 401', async () => {
+  it('shows an inline error with Try again and recovers', async () => {
     serveList({ error: { code: 'ADMIN_ERROR', message: 'Boom' } });
     routes['/api/admin/orders'].status = 500;
     renderAt('/admin/orders');
@@ -257,6 +351,13 @@ describe('Order page', () => {
     const row = screen.getByText('FIX-AAAA').closest('tr') as HTMLElement;
     expect(within(row).getByText(formatWhen('2026-11-05T10:00:00Z', 'America/Los_Angeles'))).toBeTruthy();
     expect(within(screen.getByText('FIX-BBBB').closest('tr') as HTMLElement).getByText('Unused')).toBeTruthy();
+  });
+
+  it('shows the dispute line whatever the state', async () => {
+    serveOrder({ ...DETAIL, state: 'refunded', disputedAt: '2026-11-10T09:00:00Z' });
+    renderAt('/admin/orders/ord_1');
+    const when = formatWhen('2026-11-10T09:00:00Z', 'America/Los_Angeles');
+    expect(await screen.findByText(`Dispute opened on ${when}, check PayPal's Resolution Center`)).toBeTruthy();
   });
 
   it('shows the dispute line, refund details and webhook events', async () => {

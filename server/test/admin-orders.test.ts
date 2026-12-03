@@ -227,4 +227,35 @@ describe('admin order routes', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     expect((await get(`orders/${o.id}`)).status).toBe(200);
   });
+
+  it('takes the search from the X-Admin-Search header only, exactly', async () => {
+    const b = boot();
+    const a = seedOrder(b.db, { capture: payer });
+    seedOrder(b.db, { capture: { payer: { email_address: 'other@example.com' } } });
+    const c = await login(b);
+    const search = (text: string) =>
+      request(b.app).get('/api/admin/orders').set('Cookie', c).set('X-Admin-Search', encodeURIComponent(text));
+    for (const text of ['jordan@example.com', a.id, a.capture_id!]) {
+      const r = await search(text);
+      expect(r.status).toBe(200);
+      expect(r.body.items.map((i: any) => i.id)).toEqual([a.id]);
+    }
+    for (const bad of ['jordan@', '%@example.com', 'ORD%']) {
+      expect((await search(bad)).body.items).toEqual([]);
+    }
+    expect((await search('x'.repeat(201))).body.items).toEqual([]);
+  });
+
+  it('refuses a q query parameter and a malformed search header with 400 BAD_SEARCH', async () => {
+    const b = boot();
+    seedOrder(b.db, { capture: payer });
+    const c = await login(b);
+    const q = await request(b.app).get('/api/admin/orders?q=jordan@example.com').set('Cookie', c);
+    expect(q.status).toBe(400);
+    expect(q.body.error.code).toBe('BAD_SEARCH');
+    expect(JSON.stringify(q.body)).not.toContain('jordan');
+    const bad = await request(b.app).get('/api/admin/orders').set('Cookie', c).set('X-Admin-Search', '%E0%A4%A');
+    expect(bad.status).toBe(400);
+    expect(bad.body.error.code).toBe('BAD_SEARCH');
+  });
 });

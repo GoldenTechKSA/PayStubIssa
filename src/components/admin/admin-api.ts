@@ -23,7 +23,7 @@ async function request<T>(path: string, init: RequestInit = {}, opts: { signIn?:
     res = await fetch(`${BASE}${path}`, {
       credentials: 'same-origin',
       ...init,
-      headers: { Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { Accept: 'application/json', ...(init.headers as Record<string, string> | undefined), ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
     });
   } catch {
     throw new AdminApiError('Could not reach the admin service.', 'NETWORK', 0);
@@ -62,9 +62,10 @@ export const adminApi = {
   sales: (range: RangeKey) => request<SalesResponse>(`/sales?range=${encodeURIComponent(range)}`),
   orders: (q: { filter: string; q?: string; cursor?: string }) => {
     const p = new URLSearchParams({ filter: q.filter });
-    if (q.q) p.set('q', q.q);
     if (q.cursor) p.set('cursor', q.cursor);
-    return request<OrdersListResponse>(`/orders?${p.toString()}`);
+    // The search text may be a buyer's email: it goes in a header, never in the URL.
+    const search = (q.q ?? '').trim();
+    return request<OrdersListResponse>(`/orders?${p.toString()}`, search ? { headers: { 'X-Admin-Search': encodeURIComponent(search) } } : {});
   },
   order: (id: string) => request<OrderDetailResponse>(`/orders/${encodeURIComponent(id)}`),
   ordersCsvUrl: (range: RangeKey) => `${BASE}/orders.csv?range=${encodeURIComponent(range)}`,

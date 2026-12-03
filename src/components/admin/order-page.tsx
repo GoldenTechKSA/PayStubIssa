@@ -117,7 +117,7 @@ function OrderBody({ order: o, tz }: { order: OrderDetailResponse; tz: string })
         <StatusLabel state={o.state} />
         <Chip size="small" variant="outlined" label={o.env} />
       </Box>
-      {o.state === 'disputed' && o.disputedAt && (
+      {o.disputedAt && (
         <Alert severity="error">{`Dispute opened on ${when(o.disputedAt)}, check PayPal's Resolution Center`}</Alert>
       )}
       <Section title="Order">
