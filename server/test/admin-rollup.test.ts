@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
-import { MIN_SOURCE_SESSIONS, PRUNED_THROUGH_KEY, RollupService } from '../src/admin/rollup';
+import { MIN_SOURCE_VISITORS, PRUNED_THROUGH_KEY, RollupService } from '../src/admin/rollup';
 import { openDatabase } from '../src/db';
 import { TelemetryService } from '../src/services/telemetry';
 import { seedCorrection, seedEvent, seedOrder, seedVisit } from './admin-fixtures';
@@ -56,7 +56,7 @@ function seedDay(db: Database.Database) {
   // s6: no visit row, only a free correction (never a paid order)
   ev(db, 1002, 's6', 'v6', { path: '/' });
   seedEvent(db, { code: 2102, sessionId: 's6', ts: AT, source: 'server', props: { orderId: fix.id } });
-  // Fillers so that google, direct and unknown each reach MIN_SOURCE_SESSIONS and keep their own rows.
+  // Fillers so that google, direct and unknown each reach MIN_SOURCE_VISITORS and keep their own rows.
   for (const [sid, source, device] of [['g2', 'google', 'phone'], ['g3', 'google', 'phone'], ['d2', 'direct', 'desktop'], ['d3', 'direct', 'desktop']]) {
     seedVisit(db, { sessionId: sid, visitorId: `w_${sid}`, source, device });
     ev(db, 1002, sid, `w_${sid}`, { path: '/' });
@@ -132,7 +132,7 @@ describe('rollupDay', () => {
   it('keeps the 50 largest sources and folds the rest into other', () => {
     const { db, rollup } = setup();
     for (let i = 0; i < 60; i++) {
-      for (let k = 0; k < MIN_SOURCE_SESSIONS + (i < 10 ? 1 : 0); k++) {
+      for (let k = 0; k < MIN_SOURCE_VISITORS + (i < 10 ? 1 : 0); k++) {
         const sid = `f${i}_${k}`;
         seedVisit(db, { sessionId: sid, source: `campaign:c${String(i).padStart(2, '0')}` });
         ev(db, 1002, sid, `v${sid}`, { path: '/' });
@@ -141,7 +141,7 @@ describe('rollupDay', () => {
     rollup.rollupDay(DAY);
     const dims = [...stats(db).keys()].filter(k => k.startsWith('sessions_by_source|'));
     expect(dims.length).toBe(51);
-    expect(stats(db).get('sessions_by_source|other')).toBe(10 * MIN_SOURCE_SESSIONS);
+    expect(stats(db).get('sessions_by_source|other')).toBe(10 * MIN_SOURCE_VISITORS);
   });
 
   it('never folds direct or unknown into other under the 50-source cap', () => {
@@ -150,7 +150,7 @@ describe('rollupDay', () => {
     ev(db, 1002, 'd1', 'vd1', { path: '/' });
     ev(db, 1002, 'u1', 'vu1', { path: '/' });
     for (let i = 0; i < 55; i++) {
-      for (let k = 0; k < MIN_SOURCE_SESSIONS + 1; k++) {
+      for (let k = 0; k < MIN_SOURCE_VISITORS + 1; k++) {
         const sid = `m${i}_${k}`;
         seedVisit(db, { sessionId: sid, source: `campaign:m${String(i).padStart(2, '0')}` });
         ev(db, 1002, sid, `v${sid}`, { path: '/' });
@@ -160,8 +160,31 @@ describe('rollupDay', () => {
     const s = stats(db);
     expect(s.get('sessions_by_source|direct')).toBe(1);
     expect(s.get('sessions_by_source|unknown')).toBe(1);
-    expect(s.get('sessions_by_source|other')).toBe(5 * (MIN_SOURCE_SESSIONS + 1));
+    expect(s.get('sessions_by_source|other')).toBe(5 * (MIN_SOURCE_VISITORS + 1));
     expect([...s.keys()].filter(k => k.startsWith('sessions_by_source|')).length).toBe(53);
+  });
+
+  it('counts people, not sessions: one visitor with three sessions from a personal tag is folded', () => {
+    const { db, rollup } = setup();
+    const jane = seedOrder(db, { id: 'JANE', captured_at: AT });
+    for (const sid of ['j1', 'j2', 'j3']) {
+      seedVisit(db, { sessionId: sid, visitorId: 'vjane', source: 'campaign:janedoe' });
+      ev(db, 1002, sid, 'vjane', { path: '/' });
+    }
+    seedEvent(db, { code: 2102, sessionId: 'j1', ts: AT, source: 'server', props: { orderId: jane.id } });
+    for (const sid of ['t1', 't2', 't3']) {
+      seedVisit(db, { sessionId: sid, visitorId: `v${sid}`, source: 'campaign:spring' });
+      ev(db, 1002, sid, `v${sid}`, { path: '/' });
+    }
+    rollup.rollupDay(DAY);
+    const s = stats(db);
+    expect(s.get('sessions_by_source|other')).toBe(3);
+    expect(s.get('orders_by_source|other')).toBe(1);
+    expect(s.get('revenue_cents_by_source|other')).toBe(899);
+    expect(s.get('sessions_by_source|campaign:spring')).toBe(3);
+    expect([...s.keys()].some(k => k.includes('janedoe'))).toBe(false);
+    const total = [...s].filter(([k]) => k.startsWith('sessions_by_source|')).reduce((n, [, v]) => n + v, 0);
+    expect(total).toBe(s.get('sessions|'));
   });
 
   it('folds a source with fewer than the minimum sessions into other, orders and revenue too', () => {

@@ -157,3 +157,18 @@ describe('[1006] visit rows', () => {
     expect(visits(db).map(r => r.session_id)).toEqual(['s_new1aaaaaa']);
   });
 });
+
+describe('visit rows and a client clock that runs ahead', () => {
+  it('never start after their receipt, and are pruned at the retention cutoff', () => {
+    const now = new Date('2026-12-02T12:00:00Z');
+    const { db, svc } = boot(() => now);
+    svc.ingest(batch([visit({ referrerHost: 'example.com' }, Date.parse('2026-12-08T12:00:00Z'))]));
+    const row = visits(db)[0];
+    expect(row.started_at <= now.toISOString()).toBe(true);
+    expect(row.local_day).toBe('2026-12-02');
+    const later = new Date(now.getTime() + 91 * 86400000);
+    const late = new TelemetryService({ db, enabled: true, retentionDays: 90, timeZone: 'America/Los_Angeles', now: () => later, out: () => {} });
+    late.prune();
+    expect(visits(db)).toHaveLength(0);
+  });
+});

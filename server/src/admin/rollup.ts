@@ -22,8 +22,8 @@ const SOURCE_RE = /^[a-z0-9:._-]{1,64}$/;
 const TEMPLATE_RE = /^template-[a-z0-9-]{1,56}$/;
 const SITE_CODE_RE = /^\d{4}$/;
 const MAX_SOURCES = 50;
-/** A source seen in fewer sessions than this on a day is written as `other`: a rare tag could name one person. */
-export const MIN_SOURCE_SESSIONS = 3;
+/** A source seen from fewer distinct visitors than this on a day is written as `other`: a rare tag could name one person. */
+export const MIN_SOURCE_VISITORS = 3;
 /** Fixed labels that name nobody and are never folded. */
 const OPEN_SOURCES: readonly string[] = ['direct', 'unknown'];
 /** admin_state key: the largest event ts a prune has deleted. Days starting at or before it are partly gone. */
@@ -265,6 +265,15 @@ export function windowData(db: Database.Database, paypalEnv: string, from: strin
     bump(ordersByDevice, dev);
   }
 
+  // Distinct visitors per source (a session without a visitor id counts for none): what the roll-up's privacy fold reads.
+  const visitorsBySource = new Map<string, Set<string>>();
+  for (const e of clientEvents) {
+    if (!e.session_id || !e.visitor_id) continue;
+    const src = sourceOf(e.session_id);
+    if (!visitorsBySource.has(src)) visitorsBySource.set(src, new Set());
+    visitorsBySource.get(src)!.add(e.visitor_id);
+  }
+
   const sessionsBySource: Counter = new Map();
   const sessionsByDevice: Counter = new Map();
   const startedBySource: Counter = new Map();
@@ -281,7 +290,7 @@ export function windowData(db: Database.Database, paypalEnv: string, from: strin
   return {
     events, visits, sessions, visitors, newVisitors, pageViews, pagesBySession, enteredWizard, stages, exits, templates, errors,
     loadMs, pdfOk, pdfFailed, paidBySession, ordersBySource, revenueBySource, ordersByDevice, sessionsBySource, sessionsByDevice,
-    startedBySource, landings, onePage,
+    startedBySource, landings, onePage, visitorsBySource,
   };
 }
 
@@ -352,11 +361,12 @@ export class RollupService {
     const { db, paypalEnv } = this.deps;
     const {
       visitors, sessions, newVisitors, pageViews, stages, exits, templates, errors, loadMs, pdfOk, pdfFailed, ordersBySource,
-      revenueBySource, ordersByDevice, sessionsBySource, sessionsByDevice, startedBySource, landings, onePage,
+      revenueBySource, ordersByDevice, sessionsBySource, sessionsByDevice, startedBySource, landings, onePage, visitorsBySource,
     } = windowData(db, paypalEnv, from, to);
 
-    // A source with few sessions that day could name one person: it joins `other` in every by-source metric (except the fixed labels direct and unknown).
-    const named = new Set([...OPEN_SOURCES, ...[...sessionsBySource].filter(([, n]) => n >= MIN_SOURCE_SESSIONS).map(([k]) => k)]);
+    // A source that fewer than MIN_SOURCE_VISITORS distinct visitors came from that day could name one person: it joins
+    // `other` in every by-source metric (except the fixed labels direct and unknown).
+    const named = new Set([...OPEN_SOURCES, ...[...visitorsBySource].filter(([, v]) => v.size >= MIN_SOURCE_VISITORS).map(([k]) => k)]);
     const fold = (c: Counter): Counter => {
       const out: Counter = new Map();
       for (const [k, v] of c) bump(out, named.has(k) ? k : 'other', v);

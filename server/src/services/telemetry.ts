@@ -115,7 +115,8 @@ export class TelemetryService {
       const ts = new Date(e.ts).toISOString();
       if (e.code === VISIT_STARTED) {
         try {
-          visits.push(this.visitRow(batch, ts, props, ua));
+          // A client clock running ahead must not outlive retention: the visit row never starts after its receipt.
+          visits.push(this.visitRow(batch, ts > receivedAt ? receivedAt : ts, props, ua));
         } catch {
           // A visit row is an extra; never let it cost the batch. No props in the log line.
           console.warn(`[telemetry] could not build a visit row for ${batch.sessionId}`);
