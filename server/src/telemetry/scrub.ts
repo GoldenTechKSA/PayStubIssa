@@ -17,6 +17,7 @@ export const ALLOW_KEYS: ReadonlySet<string> = new Set([
   'templateId', 'templateKey', 'amountCents', 'stubCount', 'step', 'path', 'ms', 'orderId', 'code',
   'message', 'pages', 'attested', 'draftRestored', 'from', 'to', 'lastStep', 'component',
   'count', 'keys', 'reason', 'totalCents', 'captureId', 'capturedCents', 'currency', 'placement',
+  'referrerHost', 'utmSource', 'utmMedium', 'utmCampaign', 'landingPath', 'automated',
 ]);
 
 export const REDACTED = '[redacted]';
@@ -30,6 +31,7 @@ export const STEP_LABELS: ReadonlySet<string> = new Set(['Company', 'Employee', 
 const SSN_RE = /\b\d{3}-?\d{2}-?\d{4}\b/g;
 const EIN_RE = /\b\d{2}-?\d{7}\b/g;
 const DIGIT_RUN_RE = /\d{9,}/g;
+const EMAIL_RE = /[^\s@\/]+@[^\s@\/]+/g;
 
 function isDenied(key: string, value: Primitive): boolean {
   if (key === 'name') return !(typeof value === 'string' && STEP_LABELS.has(value));
@@ -39,7 +41,7 @@ function isDenied(key: string, value: Primitive): boolean {
 }
 
 function redact(value: string): string {
-  return value.replace(SSN_RE, REDACTED).replace(EIN_RE, REDACTED).replace(DIGIT_RUN_RE, REDACTED);
+  return value.replace(EMAIL_RE, REDACTED).replace(SSN_RE, REDACTED).replace(EIN_RE, REDACTED).replace(DIGIT_RUN_RE, REDACTED);
 }
 
 /**

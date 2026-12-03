@@ -35,4 +35,18 @@ describe('scrubProps', () => {
       expect(scrubProps({ placement })).toEqual({ props: { placement }, removed: [] });
     }
   });
+
+  it('keeps the six visit.started keys and ordinary values (www.google.com, /offers)', () => {
+    const visit = {
+      referrerHost: 'www.google.com', utmSource: 'reddit', utmMedium: 'social', utmCampaign: 'dec-2026',
+      landingPath: '/offers', automated: true,
+    };
+    expect(scrubProps(visit)).toEqual({ props: visit, removed: [] });
+  });
+
+  it('still scrubs a visit value that carries an email address', () => {
+    const { props, removed } = scrubProps({ landingPath: '/x/jane@example.com' });
+    expect(props?.landingPath).not.toContain('@');
+    expect(removed).toEqual(['landingPath:value']);
+  });
 });

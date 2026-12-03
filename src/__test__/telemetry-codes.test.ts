@@ -26,6 +26,8 @@ describe('client site codes', () => {
     expect(T.TEMPLATE_CONFIRMED.props).toEqual(['templateKey']);
     expect(T.PAYMENT_ORDER_CREATED.code).toBe(1302);
     expect(T.PAYMENT_SUCCEEDED.code).toBe(1304);
+    expect(T.VISIT_STARTED.code).toBe(1006);
+    expect(T.VISIT_STARTED.props).toEqual(['referrerHost', 'utmSource', 'utmMedium', 'utmCampaign', 'landingPath', 'automated']);
     expect(T.PRINT_CLICKED.code).toBe(1401);
     expect(T.PDF_GENERATED.code).toBe(1403);
   });

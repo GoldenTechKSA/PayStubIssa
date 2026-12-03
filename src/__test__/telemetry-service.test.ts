@@ -1,8 +1,9 @@
-import { describe, it, expect, jest } from '@jest/globals';
+import { describe, it, expect, jest, beforeEach } from '@jest/globals';
 import {
-  TelemetryService, VISITOR_KEY, SESSION_KEY, LEGACY_VISITOR_KEY, SESSION_IDLE_MS, MAX_QUEUE, MAX_STRING,
+  TelemetryService, VISITOR_KEY, SESSION_KEY, LEGACY_VISITOR_KEY, SESSION_IDLE_MS, MAX_QUEUE, MAX_STRING, VISIT_KEY,
 } from '../services/telemetry-service';
 import { T } from '../telemetry/codes';
+import { OPTOUT_KEY } from '../utils/telemetry-optout';
 
 class MemStorage implements Storage {
   private m = new Map<string, string>();
@@ -165,5 +166,53 @@ describe('TelemetryService', () => {
     off.start({ enabled: false });
     off.emit(T.APP_LOADED, { path: '/' });
     expect(off.queueLength()).toBe(0);
+  });
+
+  describe('recordVisit ([1006])', () => {
+    const origin = { landingPath: '/offers', referrerHost: 'www.google.com' };
+    const visits = (svc: TelemetryService) => (svc as any).queue.filter((e: any) => e.code === 1006);
+
+    beforeEach(() => { window.localStorage.clear(); window.history.pushState({}, '', '/'); });
+
+    it('sends once per session: not on a second call, not on a reload, again after a rollover', () => {
+      const session = new MemStorage();
+      let t = 1_700_000_000_000;
+      const a = make({ session, now: () => t }).svc;
+      a.recordVisit(origin);
+      a.recordVisit(origin);
+      expect(visits(a)).toHaveLength(1);
+      expect(visits(a)[0].props).toEqual(origin);
+      const b = make({ session, now: () => t }).svc;
+      b.recordVisit(origin);
+      expect(visits(b)).toHaveLength(0);
+      t += SESSION_IDLE_MS + 1;
+      const c = make({ session, now: () => t }).svc;
+      c.recordVisit(origin);
+      expect(visits(c)).toHaveLength(1);
+    });
+
+    it('stays silent on /admin and when opted out, and does not use up the visit', () => {
+      const session = new MemStorage();
+      window.history.pushState({}, '', '/admin/login');
+      const a = make({ session }).svc;
+      a.recordVisit(origin);
+      expect(visits(a)).toHaveLength(0);
+      expect(session.getItem(VISIT_KEY)).toBeNull();
+      window.history.pushState({}, '', '/offers');
+      window.localStorage.setItem(OPTOUT_KEY, '1');
+      a.recordVisit(origin);
+      expect(visits(a)).toHaveLength(0);
+      expect(session.getItem(VISIT_KEY)).toBeNull();
+      window.localStorage.removeItem(OPTOUT_KEY);
+      a.recordVisit(origin);
+      expect(visits(a)).toHaveLength(1);
+      expect(session.getItem(VISIT_KEY)).toBe(a.ids().sessionId);
+    });
+
+    it('without sessionStorage sends once per page load and never throws', () => {
+      const { svc } = make({ session: throwing });
+      expect(() => { svc.recordVisit(origin); svc.recordVisit(origin); }).not.toThrow();
+      expect(visits(svc)).toHaveLength(1);
+    });
   });
 });
