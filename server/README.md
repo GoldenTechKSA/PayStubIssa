@@ -169,7 +169,8 @@ telemetry described next. Two more tables serve the admin dashboard's traffic pa
   by the roll-up just before old events are deleted (`day` is a local calendar day, or `YYYY-MM` for
   `visitors_month`). A named traffic source keeps its name on a day only when at least 3 distinct visitors came from it
   that day (`MIN_SOURCE_VISITORS`), otherwise it is stored as `other`; `direct` and `unknown` are exempt;
-  only the top 50 sources per day, ranked by sessions, are kept.
+  each by-source metric keeps only its own top 50 named sources per day, ranked by that metric's
+  values (the rest go to `other`).
 
 The first start after this release builds the daily totals once from the existing events and adds
 two indexes on `telemetry_events` (a few seconds on a large table).
