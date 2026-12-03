@@ -16,6 +16,8 @@ export const ATTENTION = {
   disputeDays: 30,
   webhookAttentionDays: 7,
   disputeRate: 0.01,
+  /** The rate alert needs this many disputed or reversed orders in its window: one case is already its own item, and at low volume one order alone can pass the rate. */
+  disputeRateMinOrders: 2,
   spikeWindowHours: 24,
   spikeMinCount: 3,
   spikeFactor: 3,
@@ -88,8 +90,8 @@ const webhookAttention: Rule = (db, _c, _e, now) => {
 };
 
 const disputeRate: Rule = (db, ctx) => {
-  const { rate } = disputeWindow(db, ctx);
-  return rate !== null && rate >= ATTENTION.disputeRate
+  const { rate, flaggedOrders } = disputeWindow(db, ctx);
+  return rate !== null && rate >= ATTENTION.disputeRate && flaggedOrders >= ATTENTION.disputeRateMinOrders
     ? [{ level: 'critical', key: 'dispute-rate', text: `The dispute rate is ${(rate * 100).toFixed(1)}%, at or above ${(ATTENTION.disputeRate * 100).toFixed(1)}%`, link: { section: 'sales' } }]
     : [];
 };

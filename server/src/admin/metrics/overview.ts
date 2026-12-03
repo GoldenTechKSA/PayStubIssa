@@ -83,6 +83,6 @@ export function overview(
     revenueByDay: sales.revenueByDay,
     funnel,
     buyersBySource,
-    latestOrders: listOrders(db, ctx, { filter: 'all' }).items.slice(0, 5),
+    latestOrders: listOrders(db, ctx, { filter: 'all', completedOnly: true }).items.slice(0, 5),
   };
 }

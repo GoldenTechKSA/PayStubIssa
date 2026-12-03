@@ -161,18 +161,23 @@ function correctionCodes(db: Database.Database, bounds: RangeBounds, nowIso: str
 }
 
 /** The Sales page's dispute figures for the three full months before now (the window does not depend on the range). */
-export function disputeWindow(db: Database.Database, ctx: AdminCtx): SalesResponse['dispute'] {
+/** The paid orders disputed or reversed inside the three full months before this one: the dispute rate's numerator. */
+function flaggedInWindow(orders: OrderRow[], ctx: AdminCtx): OrderRow[] {
+  const win = threeFullMonthsBefore(ctx.now(), ctx.tz);
+  return orders.filter(r => isPaid(r, ctx.paypalEnv) && (within(r.disputed_at, win.from, win.to) || within(r.reversed_at, win.from, win.to)));
+}
+
+/** The dispute rate of the three full months before this one, and how many orders it rests on (the attention rule needs both). */
+export function disputeWindow(db: Database.Database, ctx: AdminCtx): { rate: number | null; flaggedOrders: number } {
   const now = ctx.now();
-  const bounds = rangeBounds('today', now, ctx.tz);
-  return disputeSection(loadOrders(db, threeFullMonthsBefore(now, ctx.tz).from), ctx, bounds, null);
+  const orders = loadOrders(db, threeFullMonthsBefore(now, ctx.tz).from);
+  return { rate: disputeSection(orders, ctx, rangeBounds('today', now, ctx.tz), null).rate, flaggedOrders: flaggedInWindow(orders, ctx).length };
 }
 
 function disputeSection(orders: OrderRow[], ctx: AdminCtx, bounds: RangeBounds, refundRate: number | null): SalesResponse['dispute'] {
   const win = threeFullMonthsBefore(ctx.now(), ctx.tz);
   const sold = paidIn(orders, ctx, win.from, win.to);
-  const flagged = orders.filter(
-    r => isPaid(r, ctx.paypalEnv) && (within(r.disputed_at, win.from, win.to) || within(r.reversed_at, win.from, win.to)),
-  );
+  const flagged = flaggedInWindow(orders, ctx);
   const soldCents = sum(sold.map(p => p.cents));
   const disputedCents = sum(flagged.map(capturedOf));
   const paidOrders = orders.filter(r => isPaid(r, ctx.paypalEnv));
