@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { RequestHandler } from 'express';
 import { recordJob } from './job-runs';
-import { ADDITIVE_METRICS } from './rollup';
+import { INTAKE_REJECTED_METRIC, INTAKE_SCRUBBED_METRIC } from './rollup';
 import { localDay } from './time';
 
 /** Upper edges of the duration buckets, in ms. A request slower than the last edge lands in the overflow bucket. */
@@ -48,10 +48,21 @@ const bucketOf = (ms: number): number => {
   return i === -1 ? BUCKET_EDGES_MS.length : i;
 };
 
-/** A route pattern worth storing: a string no longer than the cap, with no trailing slash. Anything else is `unmatched`. */
+/**
+ * Every prefix app.ts mounts a router at (`''` = a route on the app itself). Express 5's `req.baseUrl` is the request's own
+ * text for the mount, in whatever casing the client sent, so it is matched against this list case-insensitively and the
+ * STORED text is the list's string, never the request's. A new `app.use('/api/...', router)` in app.ts MUST be added here
+ * (a test fails when one is missing); an unlisted mount is recorded as `unmatched`.
+ */
+export const KNOWN_MOUNTS: readonly string[] = ['', '/api/payments', '/api/payments/webhook', '/api/telemetry', '/api/admin'];
+
+/** A route pattern worth storing: a known mount plus the route's definition string, no trailing slash. Anything else is `unmatched`. */
 function patternOf(baseUrl: unknown, routePath: unknown): string {
   if (typeof routePath !== 'string' || typeof baseUrl !== 'string') return UNMATCHED;
-  let pattern = baseUrl + routePath;
+  const lower = baseUrl.toLowerCase();
+  const mount = KNOWN_MOUNTS.find(m => m === lower);
+  if (mount === undefined) return UNMATCHED;
+  let pattern = mount + routePath;
   if (pattern.length > 1 && pattern.endsWith('/')) pattern = pattern.slice(0, -1);
   return pattern.length > 0 && pattern.length <= MAX_ROUTE_LENGTH ? pattern : UNMATCHED;
 }
@@ -79,41 +90,44 @@ export class RequestStats {
   middleware(): RequestHandler {
     return (req, res, next) => {
       try {
-        if (isSkipped(req.path)) return next();
-        const started = process.hrtime.bigint();
-        // Express restores req.baseUrl when a router hands an error on, so by `finish` an error reply no longer knows its
-        // router's mount path. The route is assigned (plain property) after baseUrl is set for it: take the pattern then.
-        let pattern: string | null = null;
-        let routeValue: unknown;
-        Object.defineProperty(req, 'route', {
-          configurable: true,
-          enumerable: true,
-          get: () => routeValue,
-          set: (v: unknown) => {
-            routeValue = v;
-            try {
-              pattern = patternOf(req.baseUrl, (v as { path?: unknown } | undefined)?.path);
-            } catch {
-              pattern = null;
-            }
-          },
-        });
-        res.once('finish', () => {
-          try {
-            const ms = Number(process.hrtime.bigint() - started) / 1e6;
-            // The router's own fall-through 404 is flagged by the app; a stale route from an earlier match must not name it.
-            const route = res.locals.unmatchedRoute === true || pattern === null ? UNMATCHED : pattern;
-            if (isSkipped(route)) return;
-            this.record(route, res.statusCode, ms);
-          } catch {
-            /* never into the request */
-          }
-        });
+        if (!isSkipped(req.path)) this.watch(req, res);
       } catch {
         /* never into the request */
       }
       next();
     };
+  }
+
+  private watch(req: Parameters<RequestHandler>[0], res: Parameters<RequestHandler>[1]): void {
+    const started = process.hrtime.bigint();
+    // Express restores req.baseUrl when a router hands an error on, so by `finish` an error reply no longer knows its
+    // router's mount path. The route is assigned (plain property) after baseUrl is set for it: take the pattern then.
+    let pattern: string | null = null;
+    let routeValue: unknown;
+    Object.defineProperty(req, 'route', {
+      configurable: true,
+      enumerable: true,
+      get: () => routeValue,
+      set: (v: unknown) => {
+        routeValue = v;
+        try {
+          pattern = patternOf(req.baseUrl, (v as { path?: unknown } | undefined)?.path);
+        } catch {
+          pattern = null;
+        }
+      },
+    });
+    res.once('finish', () => {
+      try {
+        const ms = Number(process.hrtime.bigint() - started) / 1e6;
+        // The router's own fall-through 404 is flagged by the app; a stale route from an earlier match must not name it.
+        const route = res.locals.unmatchedRoute === true || pattern === null ? UNMATCHED : pattern;
+        if (isSkipped(route)) return;
+        this.record(route, res.statusCode, ms);
+      } catch {
+        /* never into the request */
+      }
+    });
   }
 
   private record(route: string, status: number, ms: number): void {
@@ -153,13 +167,24 @@ export class RequestStats {
            count = count + excluded.count, sum_ms = sum_ms + excluded.sum_ms,
            max_ms = MAX(max_ms, excluded.max_ms), buckets_json = excluded.buckets_json`,
       );
+      let corruptLogged = false;
       db.transaction(() => {
         for (const e of taken.values()) {
           const old = read.get(e.minute, e.route, e.statusClass) as { buckets_json: string } | undefined;
           let buckets = e.buckets;
           if (old) {
-            const prev = JSON.parse(old.buckets_json) as number[];
-            buckets = e.buckets.map((n, i) => n + (Number(prev[i]) || 0));
+            let prev: unknown = null;
+            try {
+              prev = JSON.parse(old.buckets_json);
+            } catch {
+              /* treated as zeros below */
+            }
+            if (Array.isArray(prev) && prev.length === BUCKET_COUNT) {
+              buckets = e.buckets.map((n, i) => n + (Number(prev[i]) || 0));
+            } else if (!corruptLogged) {
+              corruptLogged = true;
+              console.error('[request-stats] a stored buckets_json row was unreadable and was restarted from zero');
+            }
           }
           upsert.run({ minute: e.minute, route: e.route, statusClass: e.statusClass, count: e.count, sumMs: e.sumMs, maxMs: e.maxMs, buckets: JSON.stringify(buckets) });
         }
@@ -183,14 +208,13 @@ export class RequestStats {
     if (counts.batchesRejected === 0 && counts.scrubbed === 0) return;
     try {
       const day = localDay(this.now().toISOString(), this.deps.tz ?? 'America/Los_Angeles');
-      const [rejected, scrubbed] = ADDITIVE_METRICS;
       const upsert = db.prepare(
         `INSERT INTO daily_stats (day, metric, dim, value) VALUES (?, ?, '', ?)
          ON CONFLICT (day, metric, dim) DO UPDATE SET value = value + excluded.value`,
       );
       db.transaction(() => {
-        if (counts.batchesRejected > 0) upsert.run(day, rejected, counts.batchesRejected);
-        if (counts.scrubbed > 0) upsert.run(day, scrubbed, counts.scrubbed);
+        if (counts.batchesRejected > 0) upsert.run(day, INTAKE_REJECTED_METRIC, counts.batchesRejected);
+        if (counts.scrubbed > 0) upsert.run(day, INTAKE_SCRUBBED_METRIC, counts.scrubbed);
       })();
     } catch (err) {
       console.error('[request-stats] could not store the intake counters:', err instanceof Error ? err.message : 'unknown error');

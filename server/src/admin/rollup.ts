@@ -36,7 +36,9 @@ export const PRUNED_THROUGH_KEY = 'telemetry_pruned_through';
  * Metrics the once-a-minute flush adds to (telemetry intake counters, see request-stats.ts). The day rewrite never deletes or
  * writes them, and the freeze and watermark rules do not apply: they are not derived from raw events.
  */
-export const ADDITIVE_METRICS: readonly string[] = ['telemetry_batches_rejected', 'telemetry_scrubbed'];
+export const INTAKE_REJECTED_METRIC = 'telemetry_batches_rejected';
+export const INTAKE_SCRUBBED_METRIC = 'telemetry_scrubbed';
+export const ADDITIVE_METRICS: readonly string[] = [INTAKE_REJECTED_METRIC, INTAKE_SCRUBBED_METRIC];
 const MIN_GAP_MS = 60 * 60 * 1000;
 const RECOMPUTE_DAYS = 3;
 const DAY_MS = 86400000;

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import express from 'express';
 import { createApp } from '../src/app';
-import { BUCKET_EDGES_MS, RequestStats, percentile } from '../src/admin/request-stats';
+import { BUCKET_EDGES_MS, KNOWN_MOUNTS, RequestStats, percentile } from '../src/admin/request-stats';
 import { RollupService } from '../src/admin/rollup';
 import { lastJob } from '../src/admin/job-runs';
 import { makeAdmin, makeService, makeTelemetry, makeWebhooks, testConfig } from './helpers';
@@ -123,16 +123,85 @@ describe('RequestStats middleware', () => {
     err.mockRestore();
   });
 
-  it('leaves the webhook body untouched', async () => {
-    const { app } = boot();
-    const body = '{ "id" :  "WH-1",\n "x":1 }';
+  it('leaves the webhook body untouched, and measures the webhook under its own pattern', async () => {
+    const { app, stats, db } = boot();
+    const body = '{ "id" :  "WH-1", "x":1 }';
     let seen = '';
     const probe = express();
-    probe.use(boot().stats.middleware());
+    probe.use(stats.middleware());
     probe.post('/raw', express.text({ type: '*/*' }), (req, res) => { seen = req.body; res.end(); });
     await request(probe).post('/raw').set('Content-Type', 'application/json').send(body);
     expect(seen).toBe(body);
-    await request(app).post('/api/payments/webhook').set('Content-Type', 'application/json').send(body); // refused 503, still measured
+    const res = await request(app).post('/api/payments/webhook').set('Content-Type', 'application/json').send(body); //
+    expect(res.status).toBe(400); // the test webhook is configured; this body has no valid signature headers
+    await settle();
+    stats.flush();
+    expect(rows(db).map(r => `${r.route}|${r.status_class}`)).toContain('/api/payments/webhook|4xx');
+  });
+
+  it('stores the allow-list text, not the casing the client sent', async () => {
+    const { app, db, stats } = boot();
+    await request(app).get('/API/PAYMENTS/config');
+    await request(app).get('/api/payments/config');
+    for (let i = 0; i < 200; i++) {
+      const word = [...'payments'].map(c => (Math.random() < 0.5 ? c.toUpperCase() : c)).join('');
+      await request(app).get(`/api/${word}/config`);
+    }
+    await request(app).post('/Api/Payments/WEBHOOK').send('{}');
+    await request(app).post('/API/payments/Webhook').send('{}');
+    await request(app).post('/API/TeleMetry').send({ nope: true });
+    await request(app).post('/api/telemetry').send({ nope: true });
+    await settle();
+    expect((stats as any).entries.size).toBe(3);
+    stats.flush();
+    expect(rows(db).map(r => `${r.route}|${r.status_class}|${r.count}`)).toEqual([
+      '/api/payments/config|2xx|202',
+      '/api/payments/webhook|4xx|2',
+      '/api/telemetry|4xx|2',
+    ]);
+  });
+
+  it('stores the route definition only: a trailing or doubled slash in the URL changes nothing', async () => {
+    const { app, db, stats } = boot();
+    await request(app).get('/api/payments/config/');
+    await request(app).get('/api/payments/config');
+    await request(app).get('/api//payments/config');
+    await request(app).get('/api/payments/orders/a%2Fb/capture/');
+    await settle();
+    stats.flush();
+    const routes = rows(db).map(r => r.route);
+    for (const r of routes) expect(['/api/payments/config', '/api/payments/orders/:id/capture', 'unmatched']).toContain(r);
+    expect(routes).toContain('/api/payments/config');
+    expect(JSON.stringify(rows(db))).not.toMatch(/a%2Fb|\/\//);
+  });
+
+  it('knows every mount app.ts makes', () => {
+    const mounts: string[] = [];
+    const original = (express.application as any).use;
+    (express.application as any).use = function (this: any, ...args: any[]) {
+      if (typeof args[0] === 'string') mounts.push(args[0]);
+      return original.apply(this, args);
+    };
+    try {
+      boot();
+    } finally {
+      (express.application as any).use = original;
+    }
+    expect(mounts.length).toBeGreaterThanOrEqual(4);
+    for (const m of mounts) expect(KNOWN_MOUNTS).toContain(m);
+  });
+
+  it('survives a corrupt stored buckets row', async () => {
+    const { app, db, stats } = boot();
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await request(app).get('/api/payments/config');
+    await settle();
+    db.prepare("INSERT INTO api_request_stats VALUES ('2026-12-03T07:45Z', '/api/payments/config', '2xx', 5, 5, 5, 'not json')").run();
+    stats.flush();
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(rows(db)[0].count).toBe(6);
+    expect(JSON.parse(rows(db)[0].buckets_json)).toHaveLength(10);
+    err.mockRestore();
   });
 
   it('stores only a string pattern, capped in length', async () => {
