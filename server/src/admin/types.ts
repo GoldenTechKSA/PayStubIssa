@@ -228,7 +228,7 @@ export const OPS_RANGES: readonly OpsRange[] = ['24h', '7d', '30d'];
  * 7d and 30d = that many local calendar days in the admin time zone, today included. The error series' day buckets use the
  * exact local day bounds (right on DST days and in any zone); the 24h buckets are UTC hours. The stored hourly request sums
  * behind the api figures of 7d and 30d line up with local days only in time zones whose offset is a whole number of hours.
- * Reading events is bounded: above `ctx.rawEventLimit` (default 250,000 events) the page-load and top-error figures are
+ * Reading events is bounded: above `ctx.rawEventLimit` (default 100,000 events) the page-load and top-error figures are
  * withheld (see `pageLoad.tooMany`, `topErrorsTooMany`) instead of read; the response never fails on size.
  */
 export interface OperationsResponse {
