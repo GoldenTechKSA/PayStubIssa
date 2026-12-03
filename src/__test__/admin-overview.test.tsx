@@ -2,13 +2,13 @@ import React from 'react';
 import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { ThemeProvider } from '@mui/material';
 import theme from '../theme/theme';
 import App from '../components/app';
 import { formatCents, formatRate } from '../components/admin/format';
 import type { OverviewResponse } from '../components/admin/api-types';
-import { TrendChart } from '../components/admin/trend-chart';
+import { TrendChart, axisTicks } from '../components/admin/trend-chart';
 import { AttentionPanel } from '../components/admin/attention-panel';
 
 type Reply = { status: number; type?: string; body?: unknown };
@@ -73,6 +73,10 @@ function renderAt(path: string) {
   );
 }
 
+function Where() {
+  return <span data-testid="where">{useLocation().search}</span>;
+}
+
 function serve(overview: unknown = FIXTURE, status = 200) {
   routes['/api/admin/auth/session'] = { status: 200, type: JSON_T, body: SESSION };
   routes['/api/admin/overview'] = { status, type: JSON_T, body: overview };
@@ -100,13 +104,17 @@ describe('Overview page', () => {
     // revenue has a previous figure, visitors has none
     expect(screen.getByText(/\+23\.4% up/)).toBeTruthy();
     expect(screen.getAllByText(/vs previous period/)).toHaveLength(1);
+    // visitors has previous: null, so its tile shows no comparison line
+    const visitors = screen.getAllByText('Visitors').find(e => e.tagName === 'P')!.parentElement as HTMLElement;
+    expect(within(visitors).queryByText(/previous period|New/)).toBeNull();
+    expect(screen.getByText(/1 order\)/)).toBeTruthy();
   });
 
   it('lists attention items in order with the level as a word and links to the order', async () => {
     serve();
     renderAt('/admin');
-    const items = await screen.findAllByRole('listitem', { name: undefined });
-    const text = items.map(i => i.textContent).join('|');
+    const panel = (await screen.findByText('Needs attention')).closest('div') as HTMLElement;
+    const text = within(panel).getAllByRole('listitem').map(i => i.textContent).join('|');
     expect(text.indexOf('Critical')).toBeLessThan(text.indexOf('Serious'));
     expect(text.indexOf('Serious')).toBeLessThan(text.indexOf('Warning'));
     const link = screen.getByRole('link', { name: /A dispute is open/ });
@@ -138,11 +146,33 @@ describe('Overview page', () => {
 
   it('refetches with the new range when a chip is chosen', async () => {
     serve();
-    renderAt('/admin');
+    render(
+      <ThemeProvider theme={theme}>
+        <MemoryRouter initialEntries={['/admin']}><Where /><App /></MemoryRouter>
+      </ThemeProvider>,
+    );
     await screen.findByText(formatCents(FIXTURE.revenueCents.value));
     expect(calls.some(c => c.endsWith('/overview?range=30d'))).toBe(true);
     await userEvent.click(screen.getByRole('button', { name: '7 days' }));
     await waitFor(() => expect(calls.some(c => c.endsWith('/overview?range=7d'))).toBe(true));
+    expect(screen.getByTestId('where').textContent).toBe('?range=7d');
+  });
+
+  it('puts the previous-period figures on the page chart', async () => {
+    serve();
+    renderAt('/admin');
+    const table = await screen.findByRole('table', { name: /Revenue by day/ });
+    const rows = within(table).getAllByRole('row').map(r => within(r).getAllByRole(r.querySelector('th') ? 'columnheader' : 'cell').map(c => c.textContent));
+    expect(rows[0]).toEqual(['Day', 'Revenue', 'Previous period']);
+    expect(rows[1]).toEqual(['Nov 1', formatCents(1000), formatCents(800)]);
+    expect(rows[3]).toEqual(['Nov 3', formatCents(2000), '—']);
+  });
+
+  it('shows an item for a section without a page as plain text', async () => {
+    serve({ ...FIXTURE, attention: [{ level: 'warning', key: 'o', text: 'Ops thing', link: { section: 'operations' } }] });
+    renderAt('/admin');
+    expect(await screen.findByText('Ops thing')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Ops thing' })).toBeNull();
   });
 
   it('shows an inline error with Try again when the fetch fails', async () => {
@@ -162,27 +192,58 @@ describe('Overview page', () => {
 });
 
 describe('TrendChart', () => {
-  const pts = FIXTURE.revenueByDay;
   const fmt = (v: number) => formatCents(v);
+  const pts = [
+    { day: '2026-11-01', value: 1000 },
+    { day: '2026-11-02', value: 3000 },
+    { day: '2026-11-03', value: 2000 },
+  ];
+  const prev = [
+    { day: '2026-11-01', value: 800 },
+    { day: '2026-11-02', value: null },
+    { day: '2026-11-03', value: 1500 },
+  ];
 
   it('has a text alternative and a legend only for two series', () => {
-    const { rerender } = render(<TrendChart series={[{ label: 'Revenue', points: pts }]} format={fmt} />);
-    expect(screen.getByRole('img', { name: /Revenue/ })).toBeTruthy();
-    expect(screen.queryByTestId('chart-legend')).toBeNull();
+    const { rerender } = render(<TrendChart width={600} series={[{ label: 'Revenue', points: pts }]} format={fmt} />);
+    expect(screen.getByRole('img', { name: /Revenue.*total/ })).toBeTruthy();
     expect(screen.getByRole('table', { name: /Revenue/ })).toBeTruthy();
-    rerender(<TrendChart series={[{ label: 'Revenue', points: pts }, { label: 'Previous period', points: pts, muted: true }]} format={fmt} />);
-    expect(screen.getByTestId('chart-legend').textContent).toMatch(/Previous period/);
+    expect(document.querySelector('.MuiChartsLegend-root')).toBeNull();
+    rerender(<TrendChart width={600} series={[{ label: 'Revenue', points: pts }, { label: 'Previous period', points: prev, muted: true }]} format={fmt} />);
+    expect(document.querySelector('.MuiChartsLegend-root')).not.toBeNull();
   });
 
-  it('shows day and values in a tooltip on hover', async () => {
-    render(<TrendChart series={[{ label: 'Revenue', points: pts }]} format={fmt} />);
-    const svg = screen.getByRole('img', { name: /Revenue/ });
-    svg.getBoundingClientRect = () => ({ left: 0, width: 720, top: 0, height: 190, right: 720, bottom: 190, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
-    await userEvent.hover(svg, { clientX: 700 } as any);
-    const { fireEvent } = await import('@testing-library/react');
-    fireEvent.mouseMove(svg, { clientX: 700, clientY: 50 });
-    expect(await screen.findByTestId('chart-tooltip')).toBeTruthy();
-    expect(screen.getByTestId('chart-tooltip').textContent).toContain(fmt(2000));
+  it('lists the previous-period figure per day and a dash where there is none', () => {
+    render(<TrendChart width={600} series={[{ label: 'Revenue', points: pts }, { label: 'Previous period', points: prev, muted: true }]} format={fmt} />);
+    const rows = within(screen.getByRole('table', { name: /Revenue/ })).getAllByRole('row');
+    const cells = (r: HTMLElement) => within(r).getAllByRole('cell').map(c => c.textContent);
+    expect(cells(rows[1])).toEqual(['Nov 1', fmt(1000), fmt(800)]);
+    expect(cells(rows[2])).toEqual(['Nov 2', fmt(3000), '—']);
+  });
+
+  it('draws a mark for a single point and shows a sensible axis when every value is zero', () => {
+    const { container } = render(<TrendChart width={600} series={[{ label: 'Revenue', points: [{ day: '2026-11-01', value: 0 }] }]} format={fmt} />);
+    expect(container.querySelectorAll('.MuiLineChart-mark')).toHaveLength(1);
+    const labels = Array.from(container.querySelectorAll('.MuiChartsAxis-left .MuiChartsAxis-tickLabel')).map(t => t.textContent);
+    expect(labels).toEqual([fmt(0), fmt(5000), fmt(10000)]);
+  });
+
+  it('breaks the line where a day has no figure', () => {
+    const { container } = render(
+      <TrendChart width={600} format={fmt} series={[{ label: 'Revenue', points: pts }, { label: 'Previous period', points: prev, muted: true }]} />,
+    );
+    const lines = container.querySelectorAll('path.MuiLineChart-line');
+    expect(lines).toHaveLength(2);
+    expect((lines[0].getAttribute('d') || '').match(/M/g)).toHaveLength(1);
+    // prev has a hole in the middle: two separate segments, not one line bridged across it
+    expect((lines[1].getAttribute('d') || '').match(/M/g)).toHaveLength(2);
+  });
+
+  it('puts whole-unit, evenly stepped ticks on the axis, with a sensible axis when all values are zero', () => {
+    expect(axisTicks(3000, 10000)).toEqual([0, 1000, 2000, 3000]);
+    expect(axisTicks(3300, 10000)).toEqual([0, 1000, 2000, 3000, 4000]);
+    expect(axisTicks(0, 10000)).toEqual([0, 5000, 10000]);
+    expect(axisTicks(3, 10).every(Number.isInteger)).toBe(true);
   });
 });
 

@@ -10,7 +10,7 @@ import { formatCents, formatRate, formatWhen } from './format';
 import { RangePicker, useRange } from './range-picker';
 import { StatTile } from './stat-tile';
 import { StatusLabel } from './status-label';
-import { TrendChart } from './trend-chart';
+import { TrendChart, TrendSeries } from './trend-chart';
 
 const RANGES: RangeKey[] = ['today', '7d', '30d', '90d', '12m', 'all'];
 const KEPT = 'Visitor data is kept for 90 days.';
@@ -57,13 +57,9 @@ export default function OverviewPage() {
 function OverviewBody({ data, tz }: { data: OverviewResponse; tz: string }) {
   const days = data.revenueByDay;
   const hasPrevious = days.some(d => d.previous !== null);
-  const series = [{ label: 'Revenue', points: days }];
+  const series: TrendSeries[] = [{ label: 'Revenue', points: days.map(d => ({ day: d.day, value: d.value })) }];
   if (hasPrevious) {
-    series.push({
-      label: 'Previous period',
-      points: days.map(d => ({ day: d.day, value: d.previous ?? NaN, previous: null })),
-      muted: true,
-    } as any);
+    series.push({ label: 'Previous period', points: days.map(d => ({ day: d.day, value: d.previous })), muted: true });
   }
   return (
     <>
@@ -71,7 +67,7 @@ function OverviewBody({ data, tz }: { data: OverviewResponse; tz: string }) {
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', lg: 'repeat(3, 1fr)' }, gap: 2 }}>
         <StatTile
           label="Revenue" value={formatCents(data.revenueCents.value)} delta={data.revenueCents}
-          hint={data.refundedCents > 0 ? `${formatCents(data.refundedCents)} refunded` : undefined}
+          hint={data.refundedCents > 0 ? `${formatCents(data.refundedCents)} refunded (${data.refundedOrders} ${data.refundedOrders === 1 ? 'order' : 'orders'})` : undefined}
         />
         <StatTile label="Paid orders" value={data.paidOrders.value} delta={data.paidOrders} />
         <StatTile

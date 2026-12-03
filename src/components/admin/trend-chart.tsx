@@ -1,19 +1,17 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Box, Typography, useTheme } from '@mui/material';
-import type { DayPoint } from './api-types';
+import { LineChart } from '@mui/x-charts/LineChart';
 
+/** `value: null` means "no figure that day": the line breaks there. */
+export interface TrendPoint { day: string; value: number | null }
 export interface TrendSeries {
   label: string;
-  points: DayPoint[];
-  /** A comparison series: drawn grey, thinner and dashed. A NaN value means "no figure that day". */
+  points: TrendPoint[];
+  /** A comparison series: drawn grey, thinner and dashed. */
   muted?: boolean;
 }
 
-const W = 720;
-const L = 56;
-const R = 8;
-const T = 8;
-const B = 22;
+const MAX_TABLE_ROWS = 92;
 
 function dayLabel(day: string): string {
   const d = new Date(`${day}T12:00:00Z`);
@@ -21,127 +19,89 @@ function dayLabel(day: string): string {
   return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' }).format(d);
 }
 
+/** A round step (1, 2, 5 times a power of ten, never below 1) giving about four intervals. */
+export function niceStep(max: number): number {
+  const raw = Math.max(max / 4, 1);
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const f = raw / pow;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * pow;
+}
+
+/** Whole-unit ticks from 0 up to the first step at or over the largest value. */
+export function axisTicks(max: number, emptyMax: number): number[] {
+  const top = max > 0 ? max : emptyMax;
+  const step = niceStep(top);
+  const ticks: number[] = [];
+  for (let v = 0; v < top + step; v += step) ticks.push(v);
+  return ticks;
+}
+
 /**
- * A hand-drawn SVG line chart: one y-axis, a crosshair with a tooltip, and a legend only when
- * two series are drawn. The previous-period line differs by weight and dashes, not colour alone.
- * Every point is also in a visually hidden table, for screen readers.
+ * Line chart on @mui/x-charts: one y-axis, crosshair tooltip, and a legend only when two series
+ * are drawn. The comparison line differs by weight and dashes, not colour alone. A visually
+ * hidden table gives screen readers every point (weekly sums are not made: long ranges list the
+ * most recent 92 days).
  */
-export function TrendChart({ series, format, height = 190 }: {
+export function TrendChart({ series, format, height = 220, width, emptyMax = 10000 }: {
   series: TrendSeries[];
   format(v: number): string;
   height?: number;
+  /** Fixed width in px; leave out to fill the container (a fixed width is for tests, where nothing is measured). */
+  width?: number;
+  /** Top of the axis while every value is zero. */
+  emptyMax?: number;
 }) {
   const theme = useTheme();
-  const [hover, setHover] = useState<number | null>(null);
   const main = series[0];
   const n = main?.points.length ?? 0;
   if (!main || n === 0) return <Typography color="text.secondary">No data for this range.</Typography>;
 
-  // A value that is not a finite number (no earlier figure for that day) is not drawn.
-  const valueOf = (s: TrendSeries, i: number): number | null => {
-    const v = s.points[i]?.value;
-    return typeof v === 'number' && Number.isFinite(v) ? v : null;
-  };
-  const all = series.flatMap(s => s.points.map((_, i) => valueOf(s, i) ?? 0));
-  const max = Math.max(...all) * 1.1 || 1;
-  const H = height;
-  const x = (i: number) => (n === 1 ? L + (W - L - R) / 2 : L + ((W - L - R) * i) / (n - 1));
-  const y = (v: number) => T + (H - T - B) * (1 - v / max);
-
-  const total = main.points.reduce((a, p) => a + (Number.isFinite(p.value) ? p.value : 0), 0);
+  const finite = series.flatMap(s => s.points.map(p => p.value).filter((v): v is number => v !== null && Number.isFinite(v)));
+  const ticks = axisTicks(finite.length ? Math.max(...finite) : 0, emptyMax);
+  const total = main.points.reduce((a, p) => a + (p.value ?? 0), 0);
   const summary = `${main.label}, ${dayLabel(main.points[0].day)} to ${dayLabel(main.points[n - 1].day)}, total ${format(total)}`;
-
-  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    if (!r.width) return;
-    const px = ((e.clientX - r.left) / r.width) * W;
-    setHover(Math.max(0, Math.min(n - 1, n === 1 ? 0 : Math.round(((px - L) / (W - L - R)) * (n - 1)))));
+  const tableRows = main.points.slice(-MAX_TABLE_ROWS);
+  const offset = n - tableRows.length;
+  const cell = (s: TrendSeries, i: number) => {
+    const v = s.points[i + offset]?.value;
+    return v === null || v === undefined ? '—' : format(v);
   };
-
-  const colorOf = (s: TrendSeries) => (s.muted ? theme.palette.text.secondary : theme.palette.primary.main);
-  const ticks = [0, 1, 2, 3].map(g => (max * g) / 3);
-  const xTicks = Array.from(new Set([0, Math.floor((n - 1) / 2), n - 1]));
 
   return (
-    <Box sx={{ position: 'relative' }}>
-      {series.length === 2 && (
-        <Box data-testid="chart-legend" sx={{ display: 'flex', gap: 2, mb: 1 }}>
-          {series.map(s => (
-            <Box key={s.label} sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
-              <svg width="24" height="8" aria-hidden>
-                <line x1="0" x2="24" y1="4" y2="4" stroke={colorOf(s)} strokeWidth={s.muted ? 1.5 : 2.5} strokeDasharray={s.muted ? '4 3' : undefined} />
-              </svg>
-              <Typography variant="body2">{s.label}</Typography>
-            </Box>
-          ))}
-        </Box>
-      )}
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        width="100%"
-        role="img"
-        aria-label={summary}
-        onMouseMove={onMove}
-        onMouseLeave={() => setHover(null)}
-      >
-        {ticks.map((v, g) => (
-          <g key={g}>
-            <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} stroke={g ? theme.palette.divider : theme.palette.text.disabled} />
-            <text x={L - 6} y={y(v) + 4} textAnchor="end" fontSize="11" fill={theme.palette.text.secondary}>{format(v)}</text>
-          </g>
-        ))}
-        {xTicks.map(i => (
-          <text key={i} x={x(i)} y={H - 5} fontSize="11" fill={theme.palette.text.secondary}
-            textAnchor={i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}>{dayLabel(main.points[i].day)}</text>
-        ))}
-        {series.map(s => {
-          const d = s.points
-            .map((_, i) => [i, valueOf(s, i)] as const)
-            .filter((p): p is readonly [number, number] => p[1] !== null)
-            .map(([i, v], k) => `${k ? 'L' : 'M'}${x(i)} ${y(v)}`)
-            .join(' ');
-          return (
-            <path key={s.label} d={d} fill="none" stroke={colorOf(s)} strokeLinejoin="round"
-              strokeWidth={s.muted ? 1.5 : 2.5} strokeDasharray={s.muted ? '4 3' : undefined} />
-          );
-        })}
-        {hover !== null && (
-          <line x1={x(hover)} x2={x(hover)} y1={T} y2={H - B} stroke={theme.palette.text.secondary} />
-        )}
-      </svg>
-      {hover !== null && (
-        <Box
-          data-testid="chart-tooltip"
-          sx={{
-            position: 'absolute', top: 0, left: `${(x(hover) / W) * 100}%`, transform: hover > n / 2 ? 'translateX(-105%)' : 'translateX(5%)',
-            bgcolor: 'background.paper', border: 1, borderColor: 'divider', borderRadius: 1, px: 1, py: 0.5,
-            pointerEvents: 'none', boxShadow: 1, whiteSpace: 'nowrap',
-          }}
-        >
-          <Typography variant="caption" component="div" sx={{ fontWeight: 600 }}>{dayLabel(main.points[hover].day)}</Typography>
-          {series.map(s => {
-            const v = valueOf(s, hover);
-            return (
-              <Typography key={s.label} variant="caption" component="div">
-                {s.label}: {v === null ? '—' : format(v)}
-              </Typography>
-            );
-          })}
-        </Box>
-      )}
+    <Box>
+      <Box role="img" aria-label={summary}>
+        <LineChart
+          height={height}
+          width={width}
+          hideLegend={series.length < 2}
+          xAxis={[{ scaleType: 'point', data: main.points.map(p => dayLabel(p.day)), tickMinStep: 1 }]}
+          yAxis={[{ min: 0, max: ticks[ticks.length - 1], tickInterval: ticks, valueFormatter: (v: number | null) => (v === null ? '' : format(v)), width: 72 }]}
+          series={series.map(s => ({
+            label: s.label,
+            data: s.points.map(p => (p.value !== null && Number.isFinite(p.value) ? p.value : null)),
+            color: s.muted ? theme.palette.text.secondary : theme.palette.primary.main,
+            showMark: true,
+            connectNulls: false,
+            valueFormatter: (v: number | null) => (v === null ? '—' : format(v)),
+          }))}
+          sx={series.length > 1 ? {
+            '& .MuiLineElement-series-1': { strokeDasharray: '4 3', strokeWidth: 1.5 },
+          } : undefined}
+        />
+      </Box>
       <Box
         component="table"
         aria-label={`${main.label} by day`}
-        sx={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}
+        sx={{ position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}
       >
         <thead>
           <tr><th>Day</th>{series.map(s => <th key={s.label}>{s.label}</th>)}</tr>
         </thead>
         <tbody>
-          {main.points.map((p, i) => (
+          {tableRows.map((p, i) => (
             <tr key={p.day}>
               <td>{dayLabel(p.day)}</td>
-              {series.map(s => { const v = valueOf(s, i); return <td key={s.label}>{v === null ? '—' : format(v)}</td>; })}
+              {series.map(s => <td key={s.label}>{cell(s, i)}</td>)}
             </tr>
           ))}
         </tbody>
