@@ -35,6 +35,8 @@ export interface TelemetryServiceDeps {
   /** IANA zone for the visit's local day; defaults to the admin default. index.ts passes ADMIN_TIMEZONE. */
   timeZone?: string;
   now?: () => Date;
+  /** Runs at the top of every prune, before anything is deleted (the daily roll-up). A throw is logged and the prune goes on. */
+  beforePrune?: () => void;
   /** Where console lines go; defaults to console.log/warn/error by level. */
   out?: (line: string, level: Level) => void;
 }
@@ -193,6 +195,12 @@ export class TelemetryService {
 
   /** Delete rows received more than `retentionDays` ago. Returns the number deleted. */
   prune(): number {
+    try {
+      this.deps.beforePrune?.();
+    } catch (err) {
+      // One line, no event data; the prune still runs.
+      console.error('[telemetry] roll-up before prune failed:', err instanceof Error ? err.message : 'unknown error');
+    }
     const cutoff = new Date(this.now().getTime() - this.deps.retentionDays * DAY_MS).toISOString();
     const byAge = this.deps.db.prepare('DELETE FROM telemetry_events WHERE received_at < ?').run(cutoff).changes;
     this.deps.db.prepare('DELETE FROM telemetry_visits WHERE started_at < ?').run(cutoff);

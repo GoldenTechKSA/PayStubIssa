@@ -3,6 +3,7 @@ import { openDatabase } from './db';
 import { createPayPalClient } from './services/paypal';
 import { OrderService } from './services/orders';
 import { TelemetryService } from './services/telemetry';
+import { RollupService } from './admin/rollup';
 import { WebhookService } from './services/webhooks';
 import { wireAdmin } from './admin/wire';
 import { createApp } from './app';
@@ -40,8 +41,15 @@ function main(): void {
     retentionDays: config.ORDER_RETENTION_DAYS,
   });
 
+  const rollup = new RollupService({
+    db,
+    tz: config.ADMIN_TIMEZONE,
+    paypalEnv: config.PAYPAL_ENV,
+    retentionDays: config.TELEMETRY_RETENTION_DAYS,
+  });
   const telemetry = new TelemetryService({
     db,
+    beforePrune: () => rollup.run(),
     enabled: config.TELEMETRY_ENABLED,
     retentionDays: config.TELEMETRY_RETENTION_DAYS,
     maxRows: config.TELEMETRY_MAX_ROWS,
