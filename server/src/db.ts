@@ -148,6 +148,11 @@ const MIGRATIONS: string[] = [
      value  REAL NOT NULL,
      PRIMARY KEY (day, metric, dim)
    );`,
+
+  // 7 - the daily roll-up reads telemetry by time of day and asks whether a visitor was seen before;
+  // without these it scans the whole table for each day.
+  `CREATE INDEX IF NOT EXISTS telemetry_events_ts ON telemetry_events (ts);
+   CREATE INDEX IF NOT EXISTS telemetry_events_visitor ON telemetry_events (visitor_id, ts);`,
 ];
 
 /** Open (creating if needed) the SQLite file and bring the schema up to date. */

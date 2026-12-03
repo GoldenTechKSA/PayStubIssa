@@ -22,6 +22,10 @@ const SOURCE_RE = /^[a-z0-9:._-]{1,64}$/;
 const TEMPLATE_RE = /^template-[a-z0-9-]{1,56}$/;
 const SITE_CODE_RE = /^\d{4}$/;
 const MAX_SOURCES = 50;
+/** A source seen in fewer sessions than this on a day is written as `other`: a rare tag could name one person. */
+export const MIN_SOURCE_SESSIONS = 3;
+/** admin_state key: the largest event ts a prune has deleted. Days starting at or before it are partly gone. */
+export const PRUNED_THROUGH_KEY = 'telemetry_pruned_through';
 const MIN_GAP_MS = 60 * 60 * 1000;
 const RECOMPUTE_DAYS = 3;
 const DAY_MS = 86400000;
@@ -85,6 +89,7 @@ const percentile = (sorted: number[], p: number) => sorted[Math.max(0, Math.ceil
 export class RollupService {
   private readonly now: () => Date;
   private lastCompleted: number | null = null;
+  private monthsDay: string | null = null;
 
   constructor(private readonly deps: RollupDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -103,6 +108,7 @@ export class RollupService {
     const cutoff = new Date(nowMs - this.deps.retentionDays * DAY_MS).toISOString();
 
     const oldest = (db.prepare('SELECT MIN(ts) AS t FROM telemetry_events').get() as { t: string | null }).t;
+    const watermark = (db.prepare('SELECT value FROM admin_state WHERE key = ?').get(PRUNED_THROUGH_KEY) as { value: string } | undefined)?.value ?? null;
     if (oldest !== null) {
       const today = localDay(this.now().toISOString(), tz);
       const have = new Set((db.prepare("SELECT day FROM daily_stats WHERE metric = 'sessions' AND day LIKE '____-__-__'").all() as { day: string }[]).map(r => r.day));
@@ -114,10 +120,16 @@ export class RollupService {
         if (dayStartUtc(addDays(day, 1), tz) <= oldest) continue;
         // A day that began before the oldest raw event and before the retention cutoff, and already has totals, is partly pruned: its totals are all that is left.
         if (start < oldest && start < cutoff && !missing) continue;
+        // A prune has deleted events from this day or before: with totals they are frozen, without them the day stays a gap rather than an undercount.
+        if (watermark !== null && start <= watermark) continue;
         this.rollupDay(day);
         written.push(day);
       }
-      this.rollupMonths(oldest, today);
+      // The month figures cost a scan of the whole month: once per local day (and on a forced run) is plenty.
+      if (opts.force || this.monthsDay !== today) {
+        this.rollupMonths(oldest, today);
+        this.monthsDay = today;
+      }
     }
     this.lastCompleted = nowMs;
     return written;
@@ -175,15 +187,10 @@ export class RollupService {
       if (e.visitor_id) visitors.add(e.visitor_id);
     }
 
-    // New = the visitor's first client event on record falls on this day (history older than the raw data is unknown).
+    // New = no earlier event of the visitor on record (history older than the raw data is unknown).
+    const earlier = db.prepare('SELECT 1 FROM telemetry_events WHERE visitor_id = ? AND ts < ? LIMIT 1');
     let newVisitors = 0;
-    const firstSeen = db
-      .prepare(
-        `SELECT visitor_id FROM telemetry_events WHERE source = 'client' AND visitor_id IS NOT NULL
-          GROUP BY visitor_id HAVING MIN(ts) >= ? AND MIN(ts) < ?`,
-      )
-      .all(from, to) as { visitor_id: string }[];
-    for (const r of firstSeen) if (visitors.has(r.visitor_id)) newVisitors += 1;
+    for (const v of visitors) if (!earlier.get(v, from)) newVisitors += 1;
 
     const pageViews: Counter = new Map();
     const pagesBySession = new Map<string, number>();
@@ -195,7 +202,6 @@ export class RollupService {
     const loadMs: number[] = [];
     let pdfOk = 0;
     let pdfFailed = 0;
-    const paidOrders = new Map<string, string | null>(); // orderId -> session
 
     for (const s of sessions) stages.get('visited')!.add(s);
     for (const e of events) {
@@ -246,24 +252,43 @@ export class RollupService {
         case 1404:
           pdfFailed += 1;
           break;
-        case 2102:
-          if (typeof p.orderId === 'string' && !paidOrders.has(p.orderId)) paidOrders.set(p.orderId, sid);
-          break;
       }
     }
 
-    // Orders: the same definition as the admin Orders and Overview pages.
-    const getOrder = db.prepare('SELECT * FROM orders WHERE id = ?');
+    // Orders: the same definition as the admin Orders and Overview pages. An order counts once, on the
+    // local day it was captured, and is attributed to the session of its earliest [2102] (a replayed
+    // capture logs another [2102], possibly on a later day or under another session).
     const ordersBySource: Counter = new Map();
     const revenueBySource: Counter = new Map();
     const ordersByDevice: Counter = new Map();
-    for (const [orderId, sid] of paidOrders) {
-      const order = getOrder.get(orderId) as OrderRow | undefined;
-      if (!order || !isPaid(order, paypalEnv)) continue;
-      if (sid) stages.get('paid')!.add(sid);
-      bump(ordersBySource, sourceOf(sid));
-      bump(revenueBySource, sourceOf(sid), capturedOf(order));
-      bump(ordersByDevice, deviceOf(sid));
+    const captured = db
+      .prepare("SELECT * FROM orders WHERE status = 'COMPLETED' AND captured_at >= ? AND captured_at < ? ORDER BY captured_at, id")
+      .all(from, to) as OrderRow[];
+    const firstPaidEvent = db.prepare(
+      "SELECT session_id FROM telemetry_events WHERE code = 2102 AND json_extract(props_json, '$.orderId') = ? ORDER BY ts, id LIMIT 1",
+    );
+    const visitOf = db.prepare('SELECT source, device, is_bot FROM telemetry_visits WHERE session_id = ?');
+    const uaOf = db.prepare('SELECT DISTINCT user_agent FROM telemetry_events WHERE session_id = ? AND user_agent IS NOT NULL');
+    for (const order of captured) {
+      if (!isPaid(order, paypalEnv)) continue;
+      const hit = firstPaidEvent.get(order.id) as { session_id: string | null } | undefined;
+      if (!hit) continue;
+      const sid = hit.session_id;
+      let src = 'unknown';
+      let dev = 'unknown';
+      if (sid !== null) {
+        const v = visitOf.get(sid) as { source: string; device: string; is_bot: number } | undefined;
+        const bot = v ? v.is_bot === 1 : (uaOf.all(sid) as { user_agent: string }[]).some(r => isBotUa(r.user_agent));
+        if (bot) continue;
+        if (v) {
+          src = sourceDim(v.source);
+          dev = pick(v.device, DEVICES);
+        }
+        if (sessions.has(sid)) stages.get('paid')!.add(sid);
+      }
+      bump(ordersBySource, src);
+      bump(revenueBySource, src, capturedOf(order));
+      bump(ordersByDevice, dev);
     }
 
     const sessionsBySource: Counter = new Map();
@@ -279,6 +304,14 @@ export class RollupService {
       if (landing !== undefined) bump(landings, routeOf(landing));
       if ((pagesBySession.get(s) ?? 0) <= 1 && !enteredWizard.has(s)) onePage += 1;
     }
+
+    // A source with few sessions that day could name one person: it joins `other` in every by-source metric.
+    const named = new Set([...sessionsBySource].filter(([, n]) => n >= MIN_SOURCE_SESSIONS).map(([k]) => k));
+    const fold = (c: Counter): Counter => {
+      const out: Counter = new Map();
+      for (const [k, v] of c) bump(out, named.has(k) ? k : 'other', v);
+      return capSources(out);
+    };
 
     const exitCounts: Counter = new Map();
     for (const step of exits.values()) bump(exitCounts, step < 0 ? 'other' : String(step));
@@ -297,13 +330,13 @@ export class RollupService {
     };
     spread('page_views', pageViews);
     spread('landings', landings);
-    spread('sessions_by_source', capSources(sessionsBySource));
+    spread('sessions_by_source', fold(sessionsBySource));
     spread('sessions_by_device', sessionsByDevice);
-    spread('started_by_source', capSources(startedBySource));
+    spread('started_by_source', fold(startedBySource));
     spread('funnel_stage', new Map(FUNNEL_STAGES.map(s => [s, stages.get(s)!.size])));
     spread('wizard_exit_step', exitCounts);
-    spread('orders_by_source', capSources(ordersBySource));
-    spread('revenue_cents_by_source', capSources(revenueBySource));
+    spread('orders_by_source', fold(ordersBySource));
+    spread('revenue_cents_by_source', fold(revenueBySource));
     spread('orders_by_device', ordersByDevice);
     spread('template_confirmed', templateCounts);
     spread('errors', errors);

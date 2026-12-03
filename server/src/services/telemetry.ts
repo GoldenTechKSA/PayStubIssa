@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { S, formatLine, type Level, type SiteCode } from '../telemetry/codes';
 import { deviceOf, isBotUa, sourceOf } from '../admin/visit-classify';
+import { PRUNED_THROUGH_KEY } from '../admin/rollup';
 import { localDay } from '../admin/time';
 import { scrubProps, type Props } from '../telemetry/scrub';
 
@@ -202,15 +203,32 @@ export class TelemetryService {
       console.error('[telemetry] roll-up before prune failed:', err instanceof Error ? err.message : 'unknown error');
     }
     const cutoff = new Date(this.now().getTime() - this.deps.retentionDays * DAY_MS).toISOString();
+    const maxRows = this.deps.maxRows ?? DEFAULT_MAX_ROWS;
+    const countSql = `FROM telemetry_events WHERE id <= (SELECT id FROM telemetry_events ORDER BY id DESC LIMIT 1 OFFSET ?)`;
+    // The newest event time either delete is about to remove: the roll-up treats days up to it as partly gone.
+    let through: string | null = null;
+    try {
+      const a = (this.deps.db.prepare('SELECT MAX(ts) AS t FROM telemetry_events WHERE received_at < ?').get(cutoff) as { t: string | null }).t;
+      const b = (this.deps.db.prepare(`SELECT MAX(ts) AS t ${countSql}`).get(maxRows) as { t: string | null }).t;
+      through = [a, b].filter((t): t is string => t !== null).sort().pop() ?? null;
+    } catch {
+      through = null;
+    }
     const byAge = this.deps.db.prepare('DELETE FROM telemetry_events WHERE received_at < ?').run(cutoff).changes;
     this.deps.db.prepare('DELETE FROM telemetry_visits WHERE started_at < ?').run(cutoff);
-    const maxRows = this.deps.maxRows ?? DEFAULT_MAX_ROWS;
-    const byCount = this.deps.db
-      .prepare(
-        `DELETE FROM telemetry_events
-         WHERE id <= (SELECT id FROM telemetry_events ORDER BY id DESC LIMIT 1 OFFSET ?)`,
-      )
-      .run(maxRows).changes;
+    const byCount = this.deps.db.prepare(`DELETE ${countSql}`).run(maxRows).changes;
+    if (through !== null) {
+      try {
+        this.deps.db
+          .prepare(
+            `INSERT INTO admin_state (key, value) VALUES (?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE excluded.value > admin_state.value`,
+          )
+          .run(PRUNED_THROUGH_KEY, through);
+      } catch {
+        console.error('[telemetry] could not record the prune watermark');
+      }
+    }
     return byAge + byCount;
   }
 

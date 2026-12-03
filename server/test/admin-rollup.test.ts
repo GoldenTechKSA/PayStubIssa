@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
-import { RollupService } from '../src/admin/rollup';
+import { MIN_SOURCE_SESSIONS, PRUNED_THROUGH_KEY, RollupService } from '../src/admin/rollup';
 import { openDatabase } from '../src/db';
 import { TelemetryService } from '../src/services/telemetry';
 import { seedCorrection, seedEvent, seedOrder, seedVisit } from './admin-fixtures';
@@ -56,6 +56,12 @@ function seedDay(db: Database.Database) {
   // s6: no visit row, only a free correction (never a paid order)
   ev(db, 1002, 's6', 'v6', { path: '/' });
   seedEvent(db, { code: 2102, sessionId: 's6', ts: AT, source: 'server', props: { orderId: fix.id } });
+  // Fillers so that google, direct and unknown each reach MIN_SOURCE_SESSIONS and keep their own rows.
+  for (const [sid, source, device] of [['g2', 'google', 'phone'], ['g3', 'google', 'phone'], ['d2', 'direct', 'desktop'], ['d3', 'direct', 'desktop']]) {
+    seedVisit(db, { sessionId: sid, visitorId: `w_${sid}`, source, device });
+    ev(db, 1002, sid, `w_${sid}`, { path: '/' });
+  }
+  ev(db, 1002, 'u2', 'w_u2', { path: '/' });
 }
 
 describe('rollupDay', () => {
@@ -65,13 +71,13 @@ describe('rollupDay', () => {
     rollup.rollupDay(DAY);
     const s = stats(db);
     const expected: Record<string, number> = {
-      'visitors|': 3, 'sessions|': 4, 'new_visitors|': 2, 'one_page_sessions|': 2,
-      'page_views|/': 3, 'page_views|/offers': 1, 'page_views|/create': 1,
-      'landings|/create': 1, 'landings|other': 1,
-      'sessions_by_source|google': 1, 'sessions_by_source|direct': 1, 'sessions_by_source|unknown': 2,
-      'sessions_by_device|phone': 1, 'sessions_by_device|desktop': 1, 'sessions_by_device|unknown': 2,
+      'visitors|': 8, 'sessions|': 9, 'new_visitors|': 7, 'one_page_sessions|': 7,
+      'page_views|/': 8, 'page_views|/offers': 1, 'page_views|/create': 1,
+      'landings|/': 4, 'landings|/create': 1, 'landings|other': 1,
+      'sessions_by_source|google': 3, 'sessions_by_source|direct': 3, 'sessions_by_source|unknown': 3,
+      'sessions_by_device|phone': 3, 'sessions_by_device|desktop': 3, 'sessions_by_device|unknown': 3,
       'started_by_source|google': 1, 'started_by_source|unknown': 1,
-      'funnel_stage|visited': 4, 'funnel_stage|started': 2, 'funnel_stage|step1': 1, 'funnel_stage|step2': 1,
+      'funnel_stage|visited': 9, 'funnel_stage|started': 2, 'funnel_stage|step1': 1, 'funnel_stage|step2': 1,
       'funnel_stage|step3': 1, 'funnel_stage|step4': 1, 'funnel_stage|step5': 1, 'funnel_stage|agreed': 1,
       'funnel_stage|paypal': 1, 'funnel_stage|paid': 1, 'funnel_stage|downloaded': 1,
       'wizard_exit_step|2': 1,
@@ -85,12 +91,14 @@ describe('rollupDay', () => {
 
   it('puts a session without a visit row under unknown exactly once', () => {
     const { db, rollup } = setup();
-    ev(db, 1002, 'lone', 'v9', { path: '/' });
-    ev(db, 1101, 'lone', 'v9');
-    ev(db, 1002, 'lone', 'v9', { path: '/create' });
+    for (const sid of ['lone1', 'lone2', 'lone3']) {
+      ev(db, 1002, sid, `v_${sid}`, { path: '/' });
+      ev(db, 1101, sid, `v_${sid}`);
+      ev(db, 1002, sid, `v_${sid}`, { path: '/create' });
+    }
     rollup.rollupDay(DAY);
-    expect(stats(db).get('sessions_by_source|unknown')).toBe(1);
-    expect(stats(db).get('sessions_by_device|unknown')).toBe(1);
+    expect(stats(db).get('sessions_by_source|unknown')).toBe(3);
+    expect(stats(db).get('sessions_by_device|unknown')).toBe(3);
   });
 
   it('omits the page-load percentiles on a day with no page-load events', () => {
@@ -124,15 +132,62 @@ describe('rollupDay', () => {
   it('keeps the 50 largest sources and folds the rest into other', () => {
     const { db, rollup } = setup();
     for (let i = 0; i < 60; i++) {
-      const sid = `f${i}`;
-      seedVisit(db, { sessionId: sid, source: `campaign:c${String(i).padStart(2, '0')}` });
-      ev(db, 1002, sid, `v${i}`, { path: '/' });
-      if (i < 10) ev(db, 1002, sid, `v${i}`, { path: '/' });
+      for (let k = 0; k < MIN_SOURCE_SESSIONS + (i < 10 ? 1 : 0); k++) {
+        const sid = `f${i}_${k}`;
+        seedVisit(db, { sessionId: sid, source: `campaign:c${String(i).padStart(2, '0')}` });
+        ev(db, 1002, sid, `v${sid}`, { path: '/' });
+      }
     }
     rollup.rollupDay(DAY);
     const dims = [...stats(db).keys()].filter(k => k.startsWith('sessions_by_source|'));
     expect(dims.length).toBe(51);
-    expect(stats(db).get('sessions_by_source|other')).toBe(10);
+    expect(stats(db).get('sessions_by_source|other')).toBe(10 * MIN_SOURCE_SESSIONS);
+  });
+
+  it('folds a source with fewer than the minimum sessions into other, orders and revenue too', () => {
+    const { db, rollup } = setup();
+    const rare = seedOrder(db, { id: 'RARE', captured_at: AT });
+    const common = seedOrder(db, { id: 'COMMON', captured_at: AT });
+    for (const sid of ['r1', 'r2']) {
+      seedVisit(db, { sessionId: sid, source: 'campaign:newsletter-jsmith' });
+      ev(db, 1002, sid, `v${sid}`, { path: '/' });
+    }
+    seedEvent(db, { code: 2102, sessionId: 'r1', ts: AT, source: 'server', props: { orderId: rare.id } });
+    for (const sid of ['c1', 'c2', 'c3']) {
+      seedVisit(db, { sessionId: sid, source: 'reddit' });
+      ev(db, 1002, sid, `v${sid}`, { path: '/' });
+    }
+    seedEvent(db, { code: 2102, sessionId: 'c1', ts: AT, source: 'server', props: { orderId: common.id } });
+    rollup.rollupDay(DAY);
+    const s = stats(db);
+    expect(s.get('sessions_by_source|other')).toBe(2);
+    expect(s.get('orders_by_source|other')).toBe(1);
+    expect(s.get('revenue_cents_by_source|other')).toBe(899);
+    expect(s.get('sessions_by_source|reddit')).toBe(3);
+    expect(s.get('orders_by_source|reddit')).toBe(1);
+    expect([...s.keys()].some(k => k.includes('jsmith'))).toBe(false);
+  });
+
+  it('counts an order once even when a replayed capture logs another 2102 on a later day', () => {
+    const { db, rollup } = setup();
+    const order = seedOrder(db, { id: 'ONCE', captured_at: AT });
+    seedVisit(db, { sessionId: 'a', device: 'phone' });
+    seedVisit(db, { sessionId: 'b', device: 'desktop' });
+    ev(db, 1002, 'a', 'va', { path: '/' });
+    seedEvent(db, { code: 2102, sessionId: 'a', ts: AT, source: 'server', props: { orderId: order.id } });
+    // replay: same day, later, under another session; and again the next day
+    seedEvent(db, { code: 2102, sessionId: 'b', ts: '2026-12-02T19:00:00.000Z', source: 'server', props: { orderId: order.id } });
+    seedEvent(db, { code: 1002, sessionId: 'b', ts: '2026-12-03T18:00:00.000Z', props: { path: '/' } });
+    seedEvent(db, { code: 2102, sessionId: 'b', ts: '2026-12-03T18:00:00.000Z', source: 'server', props: { orderId: order.id } });
+    rollup.rollupDay(DAY);
+    rollup.rollupDay('2026-12-03');
+    const sum = (m: string) => (db.prepare('SELECT COALESCE(SUM(value), 0) AS n FROM daily_stats WHERE metric = ?').get(m) as any).n;
+    expect(sum('orders_by_device')).toBe(1);
+    expect(sum('revenue_cents_by_source')).toBe(899);
+    expect(sum('funnel_stage') > 0).toBe(true);
+    expect(stats(db).get('orders_by_device|phone')).toBe(1);
+    expect(stats(db, '2026-12-03').get('orders_by_device|desktop')).toBeUndefined();
+    expect(stats(db, '2026-12-03').get('funnel_stage|paid')).toBe(0);
   });
 
   it('counts a robot session whatever day its robot event falls on', () => {
@@ -275,5 +330,32 @@ describe('prune hook', () => {
     expect(deleted).toBe(1);
     expect(err).toHaveBeenCalledTimes(1);
     err.mockRestore();
+  });
+
+  it('freezes yesterday after a row-ceiling prune cuts into it', () => {
+    const { db, rollup } = setup();
+    for (const [i, sid] of ['a', 'b', 'c'].entries()) seedEvent(db, { code: 1002, sessionId: sid, visitorId: `v${i}`, ts: `2026-12-02T1${i}:00:00.000Z`, props: { path: '/' } });
+    rollup.run();
+    expect(stats(db).get('sessions|')).toBe(3);
+    new TelemetryService({ db, enabled: true, retentionDays: 90, maxRows: 2, now: () => NOW, out: () => {} }).prune();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM telemetry_events').get()).toEqual({ n: 2 });
+    expect((db.prepare('SELECT value FROM admin_state WHERE key = ?').get(PRUNED_THROUGH_KEY) as any).value).toBe('2026-12-02T10:00:00.000Z');
+    rollup.run({ force: true });
+    expect(stats(db).get('sessions|')).toBe(3);
+  });
+
+  it('leaves a gap, not an undercount, for a partly pruned day with no totals', () => {
+    const { db, rollup } = setup();
+    for (const [i, sid] of ['a', 'b', 'c'].entries()) seedEvent(db, { code: 1002, sessionId: sid, visitorId: `v${i}`, ts: `2026-12-02T1${i}:00:00.000Z`, props: { path: '/' } });
+    new TelemetryService({ db, enabled: true, retentionDays: 90, maxRows: 2, now: () => NOW, out: () => {} }).prune();
+    const days = rollup.run({ force: true });
+    expect(days).not.toContain(DAY);
+    expect(stats(db).size).toBe(0);
+  });
+
+  it('writes a young site\'s first, mid-day day when no prune has happened', () => {
+    const { db, rollup } = setup();
+    ev(db, 1002, 'a', 'v1', { path: '/' });
+    expect(rollup.run()).toContain(DAY);
   });
 });

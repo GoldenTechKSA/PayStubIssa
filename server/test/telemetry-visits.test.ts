@@ -50,7 +50,7 @@ describe('migration 6', () => {
     const f = path.join(dir, 'x.sqlite');
     fs.writeFileSync(f, dump);
     const migrated = openDatabase(f);
-    expect((migrated.prepare('SELECT version FROM schema_version').get() as any).version).toBe(6);
+    expect((migrated.prepare('SELECT version FROM schema_version').get() as any).version).toBe(7);
     expect(migrated.prepare('SELECT count(*) n FROM orders').get()).toEqual({ n: 1 });
     expect(migrated.prepare('SELECT count(*) n FROM telemetry_events').get()).toEqual({ n: 1 });
     expect(migrated.prepare('SELECT count(*) n FROM telemetry_visits').get()).toEqual({ n: 0 });
