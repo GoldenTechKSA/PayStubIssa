@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { AdminCtx } from '../../routes/admin';
-import { routeOf, windowData, type Counter } from '../rollup';
-import { addDays, localDay, localHour, rangeBounds, type RangeKey } from '../time';
+import { fitsRawLimit, RAW_EVENT_LIMIT, RangeTooLargeError, routeOf, windowData, type Counter, type EventRow } from '../rollup';
+import { addDays, dayClock, localDay, rangeBounds, type RangeKey } from '../time';
 import type { Delta, SourceRow, VisitorsResponse } from '../types';
 import { sourceLabel, type Device } from '../visit-classify';
 
@@ -10,8 +10,8 @@ export interface VisitFilter {
   source?: string;
 }
 
-/** The source filter is a referrer host or campaign tag: a fixed alphabet, so it may ride in a URL. */
-export const SOURCE_FILTER_RE = /^[a-z0-9:._-]{1,80}$/;
+/** The source filter is a referrer host or campaign tag: a fixed alphabet, so it may ride in a URL. 64 characters, as sources are stored. */
+export const SOURCE_FILTER_RE = /^[a-z0-9:._-]{1,64}$/;
 export const DEVICE_FILTERS: readonly Device[] = ['phone', 'tablet', 'desktop', 'unknown'];
 
 /** Ranges that read the permanent daily totals instead of raw events (raw events are kept 90 days). */
@@ -102,16 +102,18 @@ export interface RawWindow {
 /**
  * Visitors from raw events (ranges up to 90 days): the same definitions as the roll-up (`windowData`), so
  * a figure does not move when the range switches to the totals. One intended difference: the totals
- * fold a source seen in fewer than 3 sessions that day into `other` and keep the top 50 sources a day, for the
+ * fold a source that fewer than 3 distinct visitors came from that day into `other` and keep the top 50 sources a day, for the
  * privacy of a table kept for good; here every source is shown as it is.
  */
 export function visitorsRaw(db: Database.Database, ctx: AdminCtx, range: RangeKey, win: RawWindow, filter: VisitFilter): VisitorsResponse {
   const { tz, paypalEnv } = ctx;
-  const w = windowData(db, paypalEnv, win.from, win.to, filter);
-  const prev = win.prevFrom !== null && win.prevTo !== null ? windowData(db, paypalEnv, win.prevFrom, win.prevTo, filter, { newVisitors: false, orders: false }) : null;
+  const limit = ctx.rawEventLimit ?? RAW_EVENT_LIMIT;
+  if (!fitsRawLimit(db, win.from, win.to, limit)) throw new RangeTooLargeError();
+  const clock = dayClock(win.days, tz);
 
-  // One point per local day. Whether a session is a robot, and its source and device, do not depend on the window,
-  // so the day's figures are the full window's events bucketed by local day: the same numbers a window per day gives.
+  // One pass over the window's (robot-free, filtered) client events, in time order. One point per local day: whether a
+  // session is a robot, and its source and device, do not depend on the window, so the day's figures are the full
+  // window's events bucketed by local day: the same numbers a window per day gives.
   const dayVisitors = new Map<string, Set<string>>();
   const dayStarted = new Map<string, Set<string>>();
   const addTo = (m: Map<string, Set<string>>, day: string, id: string) => {
@@ -119,24 +121,18 @@ export function visitorsRaw(db: Database.Database, ctx: AdminCtx, range: RangeKe
     if (!s) m.set(day, (s = new Set()));
     s.add(id);
   };
-  for (const e of w.events) {
-    if (e.source !== 'client') continue;
-    const day = localDay(e.ts, tz);
-    if (e.visitor_id) addTo(dayVisitors, day, e.visitor_id);
-    if (e.code === 1101 && e.session_id) addTo(dayStarted, day, e.session_id);
-  }
-  const byDay = win.days.map(day => ({ day, visitors: dayVisitors.get(day)?.size ?? 0, started: dayStarted.get(day)?.size ?? 0 }));
-
-  const visitors = w.visitors.size;
-  const sessions = w.sessions.size;
-
   const bounds = new Map<string, { first: number; last: number; n: number }>();
-  const exits: Counter = new Map();
   const lastPage = new Map<string, string>();
   const visitorOf = new Map<string, string>();
   const hours = new Array<number>(24).fill(0);
-  for (const e of w.events) {
-    if (e.source !== 'client' || e.session_id === null) continue;
+  const onEvent = (e: EventRow, p: Record<string, unknown>) => {
+    if (e.source !== 'client') return;
+    if (e.visitor_id || (e.code === 1101 && e.session_id)) {
+      const day = clock.dayOf(e.ts);
+      if (e.visitor_id) addTo(dayVisitors, day, e.visitor_id);
+      if (e.code === 1101 && e.session_id) addTo(dayStarted, day, e.session_id);
+    }
+    if (e.session_id === null) return;
     const ms = Date.parse(e.ts);
     const b = bounds.get(e.session_id);
     if (b) {
@@ -144,19 +140,22 @@ export function visitorsRaw(db: Database.Database, ctx: AdminCtx, range: RangeKe
       b.n += 1;
     } else {
       bounds.set(e.session_id, { first: ms, last: ms, n: 1 });
-      hours[localHour(e.ts, tz)] += 1;
+      hours[clock.hourOf(e.ts)] += 1;
     }
     if (e.visitor_id) visitorOf.set(e.session_id, e.visitor_id);
-    if (e.code === 1002) {
-      let path: unknown;
-      try {
-        path = e.props_json ? JSON.parse(e.props_json)?.path : undefined;
-      } catch {
-        path = undefined;
-      }
-      lastPage.set(e.session_id, routeOf(path));
-    }
-  }
+    if (e.code === 1002) lastPage.set(e.session_id, routeOf(p.path));
+  };
+  const w = windowData(db, paypalEnv, win.from, win.to, filter, { onEvent });
+  // The previous period is read only when it, too, is within the limit; otherwise its figure is left out.
+  const prev =
+    win.prevFrom !== null && win.prevTo !== null && fitsRawLimit(db, win.prevFrom, win.prevTo, limit)
+      ? windowData(db, paypalEnv, win.prevFrom, win.prevTo, filter, { newVisitors: false, orders: false })
+      : null;
+
+  const byDay = win.days.map(day => ({ day, visitors: dayVisitors.get(day)?.size ?? 0, started: dayStarted.get(day)?.size ?? 0 }));
+  const visitors = w.visitors.size;
+  const sessions = w.sessions.size;
+  const exits: Counter = new Map();
   for (const route of lastPage.values()) exits.set(route, (exits.get(route) ?? 0) + 1);
 
   const buyerVisitors = new Set<string>();
@@ -203,9 +202,10 @@ const byMetric = (t: Totals, metric: string): Counter => {
 };
 
 /**
- * Visitors from the permanent daily totals (12m and all). `days` are the local days to read, oldest first;
+ * Visitors from the permanent daily totals (12m and all). `days` are the local days to read, oldest first, ending today;
  * a day without a `sessions` row is a gap (never written, or its events were deleted before it was totalled): it adds
- * nothing and sets `partial`. Months come from `visitors_month`, written only while the month's raw data lasted.
+ * nothing. It sets `partial` only from the first day that has totals through yesterday: days before any totals existed,
+ * and today (totalled within the hour), never do. Months come from `visitors_month`, written only while the month's raw data lasted.
  */
 export function visitorsTotals(
   db: Database.Database,
@@ -239,6 +239,8 @@ export function visitorsTotals(
     }
   }
   const visitors = sum(months.map(m => monthly.get(m) ?? 0));
+  const firstTotals = (db.prepare(`SELECT MIN(day) AS d FROM daily_stats WHERE metric = 'sessions' AND ${DAY_RE}`).get() as { d: string | null }).d;
+  const partial = firstTotals !== null && days.some(d => d >= firstTotals && d < lastDay && !have.has(d));
   // The previous period's figure is shown only when every month of it has one.
   let previous: number | null = null;
   if (prevMonths !== null) {
@@ -263,7 +265,7 @@ export function visitorsTotals(
   return {
     range,
     fromRollup: true,
-    partial: days.some(d => !have.has(d)),
+    partial,
     untrackedBefore: trackedFromTotals(db, firstDay, lastDay),
     visitorsPartial: months.some(m => !monthly.has(m)),
     visitors: { value: visitors, previous },

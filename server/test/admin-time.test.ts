@@ -89,3 +89,22 @@ describe('threeFullMonthsBefore', () => {
     });
   });
 });
+
+describe('dayClock', () => {
+  it('gives the same local day and hour as localDay / localHour, across both clock changes and outside the days', async () => {
+    const { dayClock, localDay, localHour, addDays } = await import('../src/admin/time');
+    for (const tz of ['America/Los_Angeles', 'Asia/Kolkata', 'UTC']) {
+      const days: string[] = [];
+      for (let d = '2026-03-06'; d <= '2026-03-10'; d = addDays(d, 1)) days.push(d);
+      for (let d = '2026-10-30'; d <= '2026-11-03'; d = addDays(d, 1)) days.push(d);
+      const clock = dayClock(days, tz);
+      for (const start of [Date.parse('2026-03-05T00:00:00Z'), Date.parse('2026-10-29T00:00:00Z')]) {
+        for (let ms = start; ms < start + 7 * 86400000; ms += 17 * 60 * 1000) {
+          const iso = new Date(ms).toISOString();
+          expect(clock.dayOf(iso), `${tz} ${iso}`).toBe(localDay(iso, tz));
+          expect(clock.hourOf(iso), `${tz} ${iso}`).toBe(localHour(iso, tz));
+        }
+      }
+    }
+  });
+});

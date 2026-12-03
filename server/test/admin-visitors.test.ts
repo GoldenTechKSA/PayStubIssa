@@ -4,7 +4,7 @@ import type Database from 'better-sqlite3';
 import { createApp } from '../src/app';
 import { openDatabase } from '../src/db';
 import { visitorsRaw, visitorsSummary, visitorsTotals } from '../src/admin/metrics/visitors';
-import { RollupService, windowData } from '../src/admin/rollup';
+import { RangeTooLargeError, RollupService, windowData } from '../src/admin/rollup';
 import { addDays, dayStartUtc } from '../src/admin/time';
 import type { AdminCtx } from '../src/routes/admin';
 import { makeAdmin, makeService, makeTelemetry, makeWebhooks, rules, testConfig } from './helpers';
@@ -293,22 +293,63 @@ describe('visitorsSummary from the permanent totals', () => {
     expect(visitorsSummary(seedAndFresh(), ctx, '7d', {}).visitorsPartial).toBe(false);
   });
 
-  it('treats a day without totals as no data and says the range is partial', () => {
+  it('treats a day without totals as no data; partial only for a gap from the first totals day through yesterday', () => {
     const db = fresh();
-    db.prepare("INSERT INTO daily_stats (day, metric, dim, value) VALUES ('2026-12-01', 'sessions', '', 4)").run();
-    const v = visitorsTotals(db, '12m', ['2026-11-30', '2026-12-01'], null);
-    expect([v.sessions, v.partial]).toEqual([4, true]);
+    const put = db.prepare("INSERT INTO daily_stats (day, metric, dim, value) VALUES (?, 'sessions', '', ?)");
+    put.run('2026-11-29', 1);
+    put.run('2026-12-01', 4);
+    // Days before the first day with totals, and today (the last day), never make the range partial.
+    let v = visitorsTotals(db, '12m', ['2026-11-27', '2026-11-28', '2026-11-29'], null);
+    expect([v.sessions, v.partial]).toEqual([1, false]);
+    v = visitorsTotals(db, '12m', ['2026-11-29', '2026-11-30'], null);
+    expect([v.sessions, v.partial]).toEqual([1, false]);
+    // 2026-11-30 lies after the first totals day and before today, with no totals: a real gap.
+    v = visitorsTotals(db, '12m', ['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02'], null);
+    expect([v.sessions, v.partial]).toEqual([5, true]);
     noNaN(v);
     const empty = visitorsSummary(fresh(), ctx, '12m', {});
-    expect([empty.sessions, empty.partial, empty.pagesPerSession]).toEqual([0, true, null]);
+    expect([empty.sessions, empty.partial, empty.pagesPerSession]).toEqual([0, false, null]);
     expect(visitorsSummary(fresh(), ctx, 'all', {}).partial).toBe(false);
+  });
+
+  it('does not call the 12m range partial for days before the first totals or for today', () => {
+    const db = fresh();
+    const put = db.prepare("INSERT INTO daily_stats (day, metric, dim, value) VALUES (?, 'sessions', '', 1)");
+    for (let d = '2026-11-20'; d <= '2026-12-01'; d = addDays(d, 1)) put.run(d);
+    // Now is 2026-12-02 local: today has no totals yet, and nothing before 2026-11-20 ever had any.
+    expect(visitorsSummary(db, ctx, '12m', {}).partial).toBe(false);
+    expect(visitorsSummary(db, ctx, 'all', {}).partial).toBe(false);
+    db.prepare("DELETE FROM daily_stats WHERE day = '2026-11-25'").run();
+    expect(visitorsSummary(db, ctx, '12m', {}).partial).toBe(true);
+  });
+});
+
+describe('raw-event limit', () => {
+  const limited = (n: number): AdminCtx => ({ ...ctx, rawEventLimit: n });
+
+  it('refuses a raw range holding more events than the limit, never a totals range', () => {
+    const db = fresh();
+    seedWeek(db);
+    const inWeek = (db.prepare('SELECT COUNT(*) AS n FROM telemetry_events WHERE ts >= ?').get(dayStartUtc('2026-11-26', TZ)) as { n: number }).n;
+    expect(() => visitorsSummary(db, limited(inWeek), '7d', {})).not.toThrow();
+    expect(() => visitorsSummary(db, limited(inWeek - 1), '7d', {})).toThrow(RangeTooLargeError);
+    expect(() => visitorsSummary(db, limited(1), '12m', {})).not.toThrow();
+    expect(() => visitorsSummary(db, limited(1), 'all', {})).not.toThrow();
+  });
+
+  it('leaves the previous period out when only it is too large', () => {
+    const db = fresh();
+    ev(db, 'now1', 'vx', 1002, at('2026-12-02', '18:00'), { path: '/' });
+    for (const s of ['p1', 'p2', 'p3']) ev(db, s, `v${s}`, 1002, at('2026-11-20', '18:00'), { path: '/' });
+    expect(visitorsSummary(db, ctx, '7d', {}).visitors).toEqual({ value: 1, previous: 3 });
+    expect(visitorsSummary(db, limited(2), '7d', {}).visitors).toEqual({ value: 1, previous: null });
   });
 });
 
 describe('GET /api/admin/visitors', () => {
-  function boot() {
+  function boot(c: AdminCtx = ctx) {
     const { service, paypal, db } = makeService();
-    const adm = makeAdmin(db, { ctx });
+    const adm = makeAdmin(db, { ctx: c });
     const app = createApp({ config: testConfig, orders: service, telemetry: makeTelemetry(db).telemetry, webhooks: makeWebhooks(db, paypal), admin: adm.deps });
     return { app, db, adm };
   }
@@ -331,12 +372,23 @@ describe('GET /api/admin/visitors', () => {
     expect((await get('?range=7d&source=campaign:spring')).body.sessions).toBe(1);
     expect((await get('?range=7d&device=fridge')).body.error.code).toBe('BAD_FILTER');
     expect((await get('?range=7d&source=Not%20Ok!')).body.error.code).toBe('BAD_FILTER');
-    expect((await get(`?range=7d&source=${'a'.repeat(81)}`)).status).toBe(400);
+    expect((await get(`?range=7d&source=${'a'.repeat(65)}`)).status).toBe(400);
+    expect((await get(`?range=7d&source=${'a'.repeat(64)}`)).status).toBe(200);
     expect((await get('?range=99d')).body.error.code).toBe('BAD_RANGE');
     const rollupFiltered = await get('?range=12m&device=phone');
     expect([rollupFiltered.status, rollupFiltered.body.error.code]).toEqual([400, 'FILTER_NEEDS_RAW']);
     const rollup = await get('?range=12m');
     expect([rollup.status, rollup.body.fromRollup]).toEqual([200, true]);
+  });
+
+  it('answers 400 RANGE_TOO_LARGE for a raw range over the raw-event limit', async () => {
+    const b = boot({ ...ctx, rawEventLimit: 2 });
+    seedWeek(b.db);
+    const get = await signedIn(b);
+    const res = await get('?range=7d');
+    expect([res.status, res.body.error.code]).toEqual([400, 'RANGE_TOO_LARGE']);
+    expect(res.body.error.message).toBe('This range holds too many visits to read live. Choose a shorter range.');
+    expect((await get('?range=12m')).status).toBe(200);
   });
 
   it('turns a failing query into 500 JSON', async () => {

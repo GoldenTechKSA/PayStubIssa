@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import type { AdminCtx } from '../../routes/admin';
-import { FUNNEL_STAGES, propsOf, windowData, type FunnelStage } from '../rollup';
+import { fitsRawLimit, FUNNEL_STAGES, RAW_EVENT_LIMIT, RangeTooLargeError, windowData, type EventRow, type FunnelStage } from '../rollup';
 import { rangeBounds } from '../time';
 import type { FunnelResponse } from '../types';
 import type { VisitFilter } from './visitors';
@@ -45,15 +45,10 @@ export function funnelSummary(
   compare: boolean,
 ): FunnelResponse {
   const b = rangeBounds(range, ctx.now(), ctx.tz);
-  const w = windowData(db, ctx.paypalEnv, b.from!, b.to, filter, { newVisitors: false });
-  const prev = compare && b.prevFrom !== null && b.prevTo !== null ? windowData(db, ctx.paypalEnv, b.prevFrom, b.prevTo, filter, { newVisitors: false }) : null;
-  const stages: FunnelResponse['stages'] = FUNNEL_STAGES.map((stage: FunnelStage) => ({
-    stage,
-    sessions: w.stages.get(stage)!.size,
-    previous: prev ? prev.stages.get(stage)!.size : null,
-  }));
+  const limit = ctx.rawEventLimit ?? RAW_EVENT_LIMIT;
+  if (!fitsRawLimit(db, b.from!, b.to, limit)) throw new RangeTooLargeError();
 
-  // One pass over the (robot-free, filtered) events, which are in time order.
+  // Timings and clicks come from the same one pass over the (robot-free, filtered) events, which are in time order.
   const firstEntered = new Map<string, number>();
   const draftRestored = new Set<string>();
   const paidAt = new Map<string, number>();
@@ -70,26 +65,25 @@ export function funnelSummary(
   };
   const done = new Set<string>(); // `${session}|${step}` already timed
 
-  for (const e of w.events) {
+  const onEvent = (e: EventRow, p: Record<string, unknown>) => {
     const sid = e.session_id;
-    const ms = Date.parse(e.ts);
-    const p = propsOf(e);
     switch (e.code) {
       case 1101:
         if (sid) {
-          if (!firstEntered.has(sid)) firstEntered.set(sid, ms);
+          if (!firstEntered.has(sid)) firstEntered.set(sid, Date.parse(e.ts));
           if (p.draftRestored === true) draftRestored.add(sid);
         }
         break;
       case 1102: {
         const step = intIn(p.step, 0, 5);
-        if (sid && step !== null && !shown.has(`${sid}|${step}`)) shown.set(`${sid}|${step}`, ms);
+        if (sid && step !== null && !shown.has(`${sid}|${step}`)) shown.set(`${sid}|${step}`, Date.parse(e.ts));
         break;
       }
       case 1103: {
         const step = intIn(p.step, 0, 5);
         const k = `${sid}|${step}`;
         const at = shown.get(k);
+        const ms = Date.parse(e.ts);
         if (sid && step !== null && at !== undefined && !done.has(k) && ms >= at) {
           done.add(k);
           if (!stepSeconds.has(step)) stepSeconds.set(step, []);
@@ -128,10 +122,22 @@ export function funnelSummary(
         if (sid) checkoutSessions.couponRejected.add(sid);
         break;
       case 2102:
-        if (sid && !paidAt.has(sid)) paidAt.set(sid, ms);
+        if (sid && !paidAt.has(sid)) paidAt.set(sid, Date.parse(e.ts));
         break;
     }
-  }
+  };
+
+  const w = windowData(db, ctx.paypalEnv, b.from!, b.to, filter, { newVisitors: false, onEvent });
+  // The previous period is compared only when it, too, is within the limit; otherwise `previous` stays null.
+  const prev =
+    compare && b.prevFrom !== null && b.prevTo !== null && fitsRawLimit(db, b.prevFrom, b.prevTo, limit)
+      ? windowData(db, ctx.paypalEnv, b.prevFrom, b.prevTo, filter, { newVisitors: false })
+      : null;
+  const stages: FunnelResponse['stages'] = FUNNEL_STAGES.map((stage: FunnelStage) => ({
+    stage,
+    sessions: w.stages.get(stage)!.size,
+    previous: prev ? prev.stages.get(stage)!.size : null,
+  }));
 
   const buyers = [...w.paidBySession.keys()];
   const toPay = buyers

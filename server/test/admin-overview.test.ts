@@ -231,6 +231,23 @@ describe('overview', () => {
     expect(o.funnel!.map(f => f.sessions)).toEqual([0, 0, 0, 0, 0]);
   });
 
+  it('never fails on a range over the raw-event limit: the visitor parts come back null and say why', () => {
+    const db = fresh();
+    seedOrder(db, { captured_at: ago(3 * HOUR) });
+    for (const s of ['A', 'B', 'C']) seedEvent(db, { code: 1002, sessionId: s, visitorId: `v${s}`, ts: ago(4 * HOUR), props: { path: '/' } });
+    const ok = overview(db, ctx, '7d', extra);
+    expect([ok.tooManyVisits, ok.visitors!.value]).toEqual([false, 3]);
+    const o = overview(db, { ...ctx, rawEventLimit: 2 }, '7d', extra);
+    expect([o.tooManyVisits, o.visitors, o.funnel, o.buyersBySource]).toEqual([true, null, null, null]);
+    expect(o.conversion).toEqual({ rate: null, buyers: 0, visitors: 0 });
+    expect(o.paidOrders.value).toBe(1);
+    // Only the previous period over the limit: the figure stays, its comparison goes.
+    for (const s of ['P', 'Q', 'R', 'S']) seedEvent(db, { code: 1002, sessionId: s, visitorId: `v${s}`, ts: ago(9 * DAY), props: { path: '/' } });
+    const prev = overview(db, { ...ctx, rawEventLimit: 3 }, '7d', extra);
+    expect([prev.tooManyVisits, prev.visitors]).toEqual([false, { value: 3, previous: null }]);
+    expect(overview(db, { ...ctx, rawEventLimit: 2 }, '12m', extra).tooManyVisits).toBe(false);
+  });
+
   it('shows the latest five orders only', () => {
     const db = fresh();
     for (let i = 0; i < 7; i++) seedOrder(db, { created_at: ago(i * HOUR), captured_at: ago(i * HOUR) });

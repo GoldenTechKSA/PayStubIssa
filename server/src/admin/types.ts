@@ -122,18 +122,21 @@ export interface OverviewResponse {
   attention: AttentionItem[];
   revenueCents: Delta;
   paidOrders: Delta;
-  /** null for ranges over 90 days (visitor data is kept for 90 days). */
+  /** null for ranges over 90 days (visitor data is kept for 90 days), and when `tooManyVisits`. */
   visitors: Delta | null;
+  /** true when the range holds more events than the raw-event limit: `visitors`, `funnel` and `buyersBySource` are then null (never an error). */
+  tooManyVisits: boolean;
   conversion: { rate: number | null; buyers: number; visitors: number };
   averageOrderCents: number | null;
   stubsPerOrder: number | null;
   refundedCents: number;
   refundedOrders: number;
   revenueByDay: DayPoint[];
+  /** null for ranges over 90 days, and when `tooManyVisits`. */
   funnel: { stage: 'visited' | 'started' | 'review' | 'paypal' | 'paid'; sessions: number }[] | null;
   /** The five newest visible orders. */
   latestOrders: OrderListItem[];
-  /** Paid orders by where the visit came from, largest revenue first (sources with no order are left out); null for ranges over 90 days. */
+  /** Paid orders by where the visit came from, largest revenue first (sources with no order are left out); null for ranges over 90 days, and when `tooManyVisits`. */
   buyersBySource: SourceRow[] | null;
 }
 
@@ -156,7 +159,7 @@ export interface VisitorsResponse {
   range: RangeKey;
   /** true for 12m and all: read from the permanent daily totals; the device and source filters are not available then. */
   fromRollup: boolean;
-  /** partial: some days in the range have no totals row (never written, or events deleted before they were totalled). Raw ranges are never partial. */
+  /** partial: some day from the first day that has totals through yesterday has no totals row (never written, or events deleted before they were totalled); days before any totals and today never count. Raw ranges are never partial. */
   partial: boolean;
   /** First local day with source and device data, when it falls inside the range and the range starts earlier; days before it have none. Raw: the first visit row. Totals: the first day with a named source in the permanent totals (visit rows are deleted at retention). */
   untrackedBefore: string | null;
@@ -187,7 +190,7 @@ export interface VisitorsResponse {
   devices: { device: Device; sessions: number; buyers: number }[];
   /** Sessions started per local hour 0-23, by their first event; null from totals. */
   hours: number[] | null;
-  /** Sources other than campaigns, most sessions first. From totals, a source with fewer than 3 sessions on a day is inside `other`. */
+  /** Sources other than campaigns, most sessions first. From totals, a source that fewer than 3 distinct visitors came from on a day is inside `other`. */
   sources: SourceRow[];
   /** Sources that start with 'campaign:', most sessions first. */
   campaigns: SourceRow[];
@@ -197,7 +200,7 @@ export interface VisitorsResponse {
 
 export interface FunnelResponse {
   range: '7d' | '30d' | '90d';
-  stages: { stage: FunnelStage; sessions: number; /** null unless compare was asked for. */ previous: number | null }[];
+  stages: { stage: FunnelStage; sessions: number; /** null unless compare was asked for, or when the previous period holds too many events to read live. */ previous: number | null }[];
   /** The consecutive pair of stages that lost the largest share of the sessions before it, leaving out visited to started; null with no loss. */
   biggestLoss: { from: FunnelStage; to: FunnelStage; lost: number; of: number } | null;
   /** Median time from a buyer's first wizard entry to the payment; null with no buyer. */

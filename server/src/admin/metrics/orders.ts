@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { OrderRow } from '../../db';
 import type { AdminCtx } from '../../routes/admin';
 import { capturedOf, factsOf, isPaid, stateOf } from '../order-facts';
-import { DEVICES } from '../rollup';
+import { DEVICES, firstPaymentSessions } from '../rollup';
 import { rangeBounds, type RangeKey } from '../time';
 import { sourceLabel, type Device } from '../visit-classify';
 import type { OrderDetailResponse, OrderFilter, OrderListItem, OrdersListResponse, TimelineItem } from '../types';
@@ -164,18 +164,22 @@ export function listOrders(
   return { items, nextCursor: rows.length > PAGE && last ? encodeCursor(last.created_at, last.id) : null };
 }
 
-/** The session an order's page reads from: the payment session wins; the PayPal-opened session is the fallback for an order never captured. */
+/**
+ * The session an order's page reads from: the session of the order's earliest [2102] (by ts, then id), the same session the
+ * roll-up books the order's revenue under (a replayed capture logs a later [2102], possibly under another session). With no
+ * [2102] at all (an order never captured), the latest PayPal-opened [1302] session is the fallback.
+ */
 function sessionOfOrder(db: Database.Database, id: string): string | null {
-  // The payment session wins; the PayPal-opened session is the fallback for an order never captured.
-  const sessionOf = (code: number) =>
-    db
-      .prepare(
-        `SELECT session_id AS sid FROM telemetry_events
-          WHERE code = ? AND session_id IS NOT NULL AND json_extract(props_json, '$.orderId') = ?
-          ORDER BY ts DESC, id DESC LIMIT 1`,
-      )
-      .get(code, id) as { sid: string } | undefined;
-  return (sessionOf(2102) ?? sessionOf(1302))?.sid ?? null;
+  const paid = firstPaymentSessions(db, [id]);
+  if (paid.has(id)) return paid.get(id) ?? null;
+  const opened = db
+    .prepare(
+      `SELECT session_id AS sid FROM telemetry_events
+        WHERE code = 1302 AND session_id IS NOT NULL AND json_extract(props_json, '$.orderId') = ?
+        ORDER BY ts DESC, id DESC LIMIT 1`,
+    )
+    .get(id) as { sid: string } | undefined;
+  return opened?.sid ?? null;
 }
 
 function timelineFor(db: Database.Database, session: string | null): TimelineItem[] | null {

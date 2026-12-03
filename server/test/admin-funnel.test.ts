@@ -4,7 +4,7 @@ import type Database from 'better-sqlite3';
 import { createApp } from '../src/app';
 import { openDatabase } from '../src/db';
 import { funnelSummary } from '../src/admin/metrics/funnel';
-import { RollupService } from '../src/admin/rollup';
+import { RangeTooLargeError, RollupService } from '../src/admin/rollup';
 import type { AdminCtx } from '../src/routes/admin';
 import { makeAdmin, makeService, makeTelemetry, makeWebhooks, rules, testConfig } from './helpers';
 import { seedCorrection, seedEvent, seedOrder, seedVisit } from './admin-fixtures';
@@ -114,6 +114,19 @@ describe('funnelSummary', () => {
     expect(f.stages.map(s => s.previous)).toEqual([1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   });
 
+  it('refuses a window over the raw-event limit and leaves out a previous period over it', () => {
+    const db = fresh();
+    seedFunnel(db);
+    const inWeek = (db.prepare('SELECT COUNT(*) AS n FROM telemetry_events WHERE ts >= ?').get('2026-11-26T08:00:00.000Z') as { n: number }).n;
+    const before = (db.prepare('SELECT COUNT(*) AS n FROM telemetry_events WHERE ts < ?').get('2026-11-26T08:00:00.000Z') as { n: number }).n;
+    expect(() => funnelSummary(db, { ...ctx, rawEventLimit: inWeek - 1 }, '7d', {}, false)).toThrow(RangeTooLargeError);
+    // Add events to the previous week until it alone is over the limit.
+    for (let i = 0; i <= inWeek - before; i++) ev(db, `pp${i}`, `vpp${i}`, 1002, t('18:00', '2026-11-22'), { path: '/' });
+    const f = funnelSummary(db, { ...ctx, rawEventLimit: inWeek }, '7d', {}, true);
+    expect(stagesOf(f).visited).toBe(6);
+    expect(f.stages.every(s => s.previous === null)).toBe(true);
+  });
+
   it('names the biggest loss after visited to started, and skips stages that gained', () => {
     const db = fresh();
     seedFunnel(db);
@@ -182,9 +195,9 @@ describe('funnelSummary', () => {
 });
 
 describe('GET /api/admin/funnel', () => {
-  function boot() {
+  function boot(c: AdminCtx = ctx) {
     const { service, paypal, db } = makeService();
-    const adm = makeAdmin(db, { ctx });
+    const adm = makeAdmin(db, { ctx: c });
     const app = createApp({ config: testConfig, orders: service, telemetry: makeTelemetry(db).telemetry, webhooks: makeWebhooks(db, paypal), admin: adm.deps });
     return { app, db, adm };
   }
@@ -204,6 +217,15 @@ describe('GET /api/admin/funnel', () => {
     expect((await get('?range=7d&device=fridge')).body.error.code).toBe('BAD_FILTER');
     expect((await get('?range=7d&source=a%20b')).body.error.code).toBe('BAD_FILTER');
     expect((await get('')).status).toBe(200); // the default range is 30d
+  });
+
+  it('answers 400 RANGE_TOO_LARGE for a window over the raw-event limit', async () => {
+    const b = boot({ ...ctx, rawEventLimit: 2 });
+    seedFunnel(b.db);
+    const login = await request(b.app).post('/api/admin/auth/login').send({ password: b.adm.password, code: b.adm.codeNow() });
+    const cookie = (login.headers['set-cookie'] as unknown as string[])[0].split(';')[0];
+    const res = await request(b.app).get('/api/admin/funnel?range=7d').set('Cookie', cookie);
+    expect([res.status, res.body.error.code]).toEqual([400, 'RANGE_TOO_LARGE']);
   });
 
   it('turns a failing query into 500 JSON', async () => {

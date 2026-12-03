@@ -194,6 +194,16 @@ describe('orderDetail cameFrom', () => {
     expect(orderDetail(db, ctx, noVisit.id)!.cameFrom).toBeNull();
     expect(orderDetail(db, ctx, seedOrder(db).id)!.cameFrom).toBeNull();
   });
+
+  it('uses the earliest [2102], as the roll-up does, when a replayed capture logs another under a later session', () => {
+    const db = fresh();
+    const o = seedOrder(db, { captured_at: '2026-12-02T17:10:00.000Z' });
+    seedVisit(db, { sessionId: 'FIRST', source: 'google', device: 'phone' });
+    seedVisit(db, { sessionId: 'REPLAY', source: 'reddit', device: 'desktop' });
+    seedEvent(db, { code: 2102, sessionId: 'REPLAY', ts: '2026-12-03T09:00:00.000Z', props: { orderId: o.id } });
+    seedEvent(db, { code: 2102, sessionId: 'FIRST', ts: '2026-12-02T17:10:00.000Z', props: { orderId: o.id } });
+    expect(orderDetail(db, ctx, o.id)!.cameFrom).toEqual({ sourceLabel: 'Google search', device: 'phone' });
+  });
 });
 
 describe('ordersCsv', () => {

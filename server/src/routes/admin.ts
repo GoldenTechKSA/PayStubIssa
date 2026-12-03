@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { ADMIN_PASSWORD_MAX, type AdminAuthService } from '../admin/auth-service';
 import { BadCursorError, listOrders, orderDetail, ordersCsv } from '../admin/metrics/orders';
 import { funnelSummary } from '../admin/metrics/funnel';
+import { RangeTooLargeError } from '../admin/rollup';
 import { overview } from '../admin/metrics/overview';
 import { salesSummary } from '../admin/metrics/sales';
 import { DEVICE_FILTERS, ROLLUP_RANGES, SOURCE_FILTER_RE, visitorsSummary, type VisitFilter } from '../admin/metrics/visitors';
@@ -23,6 +24,8 @@ export interface AdminCtx {
   paypalEnv: 'sandbox' | 'live';
   tiers: PriceTier[];
   now: () => Date;
+  /** Most events a raw (90 days or less) view reads; defaults to RAW_EVENT_LIMIT. Tests set a small one. */
+  rawEventLimit?: number;
 }
 
 export interface AdminDeps {
@@ -152,20 +155,29 @@ export function adminRouter(deps: AdminDeps | null): express.Router {
     }
     return filter;
   };
+  /** A raw window over the raw-event limit is the asker's range, not a fault: 400, in the shape of the other admin 400s. */
+  const tooLargeAs400 = <T>(fn: () => T): T => {
+    try {
+      return fn();
+    } catch (err) {
+      if (err instanceof RangeTooLargeError) throw new HttpError(400, 'RANGE_TOO_LARGE', 'This range holds too many visits to read live. Choose a shorter range.');
+      throw err;
+    }
+  };
   const filtered = (f: VisitFilter) => f.device !== undefined || f.source !== undefined;
 
   router.get('/visitors', (req, res) => {
     const range = rangeOf(req.query.range ?? '30d');
     const filter = visitFilterOf(req.query);
     if (ROLLUP_RANGES.includes(range) && filtered(filter)) throw new HttpError(400, 'FILTER_NEEDS_RAW', 'Filters need a range of 90 days or less.');
-    res.json(visitorsSummary(deps.readDb, deps.ctx, range, filter));
+    res.json(tooLargeAs400(() => visitorsSummary(deps.readDb, deps.ctx, range, filter)));
   });
 
   router.get('/funnel', (req, res) => {
     const range = rangeOf(req.query.range ?? '30d');
     if (range !== '7d' && range !== '30d' && range !== '90d') throw new HttpError(400, 'BAD_RANGE', 'The funnel needs a range of 7d, 30d or 90d.');
     const filter = visitFilterOf(req.query);
-    res.json(funnelSummary(deps.readDb, deps.ctx, range, filter, req.query.compare === '1'));
+    res.json(tooLargeAs400(() => funnelSummary(deps.readDb, deps.ctx, range, filter, req.query.compare === '1')));
   });
 
   router.get('/overview', (req, res) => {

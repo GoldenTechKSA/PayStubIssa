@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
-import { MIN_SOURCE_VISITORS, PRUNED_THROUGH_KEY, RollupService } from '../src/admin/rollup';
+import { MIN_SOURCE_VISITORS, PRUNED_THROUGH_KEY, RollupService, startHourlyRollup } from '../src/admin/rollup';
 import { openDatabase } from '../src/db';
 import { TelemetryService } from '../src/services/telemetry';
 import { seedCorrection, seedEvent, seedOrder, seedVisit } from './admin-fixtures';
@@ -187,7 +187,7 @@ describe('rollupDay', () => {
     expect(total).toBe(s.get('sessions|'));
   });
 
-  it('folds a source with fewer than the minimum sessions into other, orders and revenue too', () => {
+  it('folds a source that fewer than the minimum distinct visitors came from into other, orders and revenue too', () => {
     const { db, rollup } = setup();
     const rare = seedOrder(db, { id: 'RARE', captured_at: AT });
     const common = seedOrder(db, { id: 'COMMON', captured_at: AT });
@@ -226,6 +226,53 @@ describe('rollupDay', () => {
     expect(s.get('sessions_by_source|unknown')).toBe(1);
     expect(s.get('sessions_by_source|other')).toBe(2);
     expect(s.has('sessions_by_source|campaign:spring')).toBe(false);
+  });
+
+  it('keeps the 60 most confirmed templates a day and sums the rest under other', () => {
+    const { db, rollup } = setup();
+    for (let i = 0; i < 70; i++) {
+      const key = `template-t${String(i).padStart(2, '0')}`;
+      for (let k = 0; k < (i < 10 ? 2 : 1); k++) ev(db, 1202, `t${i}_${k}`, `vt${i}_${k}`, { templateKey: key });
+    }
+    rollup.rollupDay(DAY);
+    const rows = [...stats(db)].filter(([k]) => k.startsWith('template_confirmed|'));
+    expect(rows.length).toBe(61);
+    expect(stats(db).get('template_confirmed|other')).toBe(10);
+    expect(stats(db).get('template_confirmed|template-t59')).toBe(1);
+    expect(stats(db).has('template_confirmed|template-t60')).toBe(false);
+    expect(rows.reduce((n, [, v]) => n + v, 0)).toBe(80);
+  });
+
+  it('keeps the 200 most frequent error codes a day and sums the rest under other', () => {
+    const { db, rollup } = setup();
+    for (let i = 0; i < 210; i++) {
+      const code = 1000 + i;
+      for (let k = 0; k < (i < 5 ? 3 : 1); k++) seedEvent(db, { code, sessionId: `e${i}`, visitorId: `ve${i}`, ts: AT, level: 'error' });
+    }
+    rollup.rollupDay(DAY);
+    const rows = [...stats(db)].filter(([k]) => k.startsWith('errors|'));
+    expect(rows.length).toBe(201);
+    expect(stats(db).get('errors|1000')).toBe(3);
+    expect(stats(db).get('errors|other')).toBe(10);
+    expect(rows.reduce((n, [, v]) => n + v, 0)).toBe(5 * 3 + 205);
+  });
+
+  it('writes a campaign tag or host shaped like a site visitor or session id as other', () => {
+    const { db, rollup } = setup();
+    const sources = ['campaign:s_abcdefgh12345678', 'v_qwertyuiop-_12', 'campaign:spring', 'campaign:s_short'];
+    for (const [i, source] of sources.entries()) {
+      for (let k = 0; k < MIN_SOURCE_VISITORS; k++) {
+        const sid = `id${i}_${k}`;
+        seedVisit(db, { sessionId: sid, visitorId: `v${sid}`, source });
+        ev(db, 1002, sid, `v${sid}`, { path: '/' });
+      }
+    }
+    rollup.rollupDay(DAY);
+    const s = stats(db);
+    expect(s.get('sessions_by_source|other')).toBe(2 * MIN_SOURCE_VISITORS);
+    expect(s.get('sessions_by_source|campaign:spring')).toBe(MIN_SOURCE_VISITORS);
+    expect(s.get('sessions_by_source|campaign:s_short')).toBe(MIN_SOURCE_VISITORS);
+    expect([...s.keys()].some(k => k.includes('abcdefgh') || k.includes('qwerty'))).toBe(false);
   });
 
   it('counts an order once even when a replayed capture logs another 2102 on a later day', () => {
@@ -350,6 +397,41 @@ describe('run', () => {
     }
     const cols = (db.prepare('PRAGMA table_info(daily_stats)').all() as { name: string }[]).map(c => c.name);
     expect(cols).toEqual(['day', 'metric', 'dim', 'value']);
+  });
+
+  it('goes on to the next day when one day fails, and still records the run', () => {
+    const { db, rollup } = setup();
+    for (const day of ['2026-12-01', '2026-12-02', '2026-12-03']) seedEvent(db, { code: 1002, sessionId: `s${day}`, visitorId: 'v1', ts: `${day}T18:00:00.000Z`, props: { path: '/' } });
+    const real = rollup.rollupDay.bind(rollup);
+    const spy = vi.spyOn(rollup, 'rollupDay').mockImplementation(day => {
+      if (day === '2026-12-01') throw new Error('disk full');
+      real(day);
+    });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(rollup.run()).toEqual(['2026-12-02', '2026-12-03']);
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(String(err.mock.calls[0].join(' '))).toBe('[rollup] could not total 2026-12-01: disk full');
+    expect(stats(db, '2026-12-03').get('sessions|')).toBe(1);
+    // The run was recorded: a second one within the hour is skipped.
+    expect(rollup.run()).toEqual([]);
+    spy.mockRestore();
+    err.mockRestore();
+  });
+
+  it('goes on when a month fails', () => {
+    const { db, rollup } = setup();
+    seedEvent(db, { code: 1002, sessionId: 'a', visitorId: 'v1', ts: '2026-11-01T18:00:00.000Z', props: { path: '/' } });
+    seedEvent(db, { code: 1002, sessionId: 'b', visitorId: 'v1', ts: '2026-12-02T18:00:00.000Z', props: { path: '/' } });
+    const real = rollup.rollupMonth.bind(rollup);
+    vi.spyOn(rollup, 'rollupMonth').mockImplementation((month, from) => {
+      if (month === '2026-11') throw new Error('boom');
+      real(month, from);
+    });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    rollup.run();
+    expect(err.mock.calls.map(c => c.join(' '))).toEqual(['[rollup] could not total the month 2026-11: boom']);
+    expect((db.prepare("SELECT value FROM daily_stats WHERE metric = 'visitors_month' AND day = '2026-12'").get() as any).value).toBe(1);
+    err.mockRestore();
   });
 
   it('writes visitors_month for months raw data covers, and leaves it when it does not', () => {
@@ -508,5 +590,27 @@ describe('every paid order counts on its day', () => {
     expect(rows.reduce((n, r) => n + r.value, 0)).toBe((a.captured_cents ?? 0) + (b.captured_cents ?? 0));
     expect(stats(db).get('orders_by_device|phone')).toBe(1);
     expect(stats(db).get('orders_by_device|unknown')).toBe(1);
+  });
+});
+
+describe('hourly timer', () => {
+  it('runs the roll-up every hour, logs one line when a run throws, and stops', () => {
+    vi.useFakeTimers();
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let calls = 0;
+    const stop = startHourlyRollup({
+      run: () => {
+        calls += 1;
+        if (calls === 2) throw new Error('locked');
+      },
+    });
+    vi.advanceTimersByTime(3 * 3600000);
+    expect(calls).toBe(3);
+    expect(err.mock.calls.map(c => c.join(' '))).toEqual(['[rollup] hourly run failed: locked']);
+    stop();
+    vi.advanceTimersByTime(3 * 3600000);
+    expect(calls).toBe(3);
+    err.mockRestore();
+    vi.useRealTimers();
   });
 });
