@@ -42,8 +42,8 @@ Other scripts: `npm test` (vitest, no network), `npm run typecheck`, `npm run bu
 | POST | `/api/admin/auth/login` | Admin sign-in `{ password, code }` (`204` and a session cookie); see Admin dashboard below |
 | POST | `/api/admin/auth/logout` | End the admin session (`204`) |
 | GET | `/api/admin/auth/session` | Is the admin session live (`401` when not) |
-| GET | `/api/admin/visitors?range=&device=&source=` | Visitors, sources, devices, landing pages. `range` is `today`, `7d`, `30d`, `90d`, `12m` or `all` (default `30d`); `device` (`phone`, `tablet`, `desktop`, `unknown`) and `source` (`[a-z0-9:._-]`, up to 80) need a range of 90 days or less (`400 FILTER_NEEDS_RAW` otherwise, `400 BAD_FILTER` for a bad value) |
-| GET | `/api/admin/funnel?range=&device=&source=&compare=1` | Funnel stages from visit to download; `range` is `7d`, `30d` or `90d` only, default `30d` (`400 BAD_RANGE`); `compare=1` adds the previous period |
+| GET | `/api/admin/visitors?range=&device=&source=` | Visitors, sources, devices, landing pages. `range` is `today`, `7d`, `30d`, `90d`, `12m` or `all` (default `30d`); `device` (`phone`, `tablet`, `desktop`, `unknown`) and `source` (`[a-z0-9:._-]`, up to 64, as sources are stored) need a range of 90 days or less (`400 FILTER_NEEDS_RAW` otherwise, `400 BAD_FILTER` for a bad value); a range of 90 days or less whose window holds more than `RAW_EVENT_LIMIT` (250,000) events answers `400 RANGE_TOO_LARGE` (`12m` and `all` read the daily totals and are never refused) |
+| GET | `/api/admin/funnel?range=&device=&source=&compare=1` | Funnel stages from visit to download; `range` is `7d`, `30d` or `90d` only, default `30d` (`400 BAD_RANGE`); `compare=1` adds the previous period (left null when that period holds more than `RAW_EVENT_LIMIT` events); `400 RANGE_TOO_LARGE` when the range itself does. The Overview never refuses on size: its `visitors`, `funnel` and `buyersBySource` come back null with `tooManyVisits: true` |
 | GET | `/api/admin/overview`, `/sales`, `/orders`, `/orders/:id`, `/orders.csv` | Read-only sales and orders views (session required). Order search text goes only in the `X-Admin-Search` header (URI-encoded) on `/orders`; a `q` query parameter answers `400 BAD_SEARCH`, so buyer emails never reach URLs, history or access logs |
 
 Errors are JSON: `{ error: { code, message, details? } }`. Codes the client acts on:
@@ -170,7 +170,18 @@ telemetry described next. Two more tables serve the admin dashboard's traffic pa
   `visitors_month`). A named traffic source keeps its name on a day only when at least 3 distinct visitors came from it
   that day (`MIN_SOURCE_VISITORS`), otherwise it is stored as `other`; `direct` and `unknown` are exempt;
   each by-source metric keeps only its own top 50 named sources per day, ranked by that metric's
-  values (the rest go to `other`).
+  values (the rest go to `other`). A campaign tag or referrer host shaped like the site's visitor or
+  session ids is stored as `other`. `template_confirmed` keeps the top 60 template keys a day and
+  `errors` the top 200 codes; the rest are summed under `other`. The roll-up runs before every prune
+  and on an hourly timer, so the `12m` and `all` views lag the raw events by an hour at most; a day
+  that fails is logged (`[rollup] could not total <day>: <message>`) and the others are still written.
+  The Visitors page calls a long range `partial` only for a missing day from the first day with totals
+  through yesterday. An order page's "Came from" uses the session of the order's earliest `[2102]`,
+  as the roll-up does.
+
+Telemetry props are scrubbed for email addresses, SSN/EIN shapes and long digit runs; the three
+campaign tags of `[1006]` (`utmSource`, `utmMedium`, `utmCampaign`), when inside their character set,
+are checked for an email address only, so a numeric ad campaign id is kept.
 
 The first start after this release builds the daily totals once from the existing events and adds
 two indexes on `telemetry_events` (a few seconds on a large table).

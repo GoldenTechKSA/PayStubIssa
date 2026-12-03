@@ -206,6 +206,15 @@ The first start after the traffic-sources release (stage 2) builds the permanent
 the existing events (seconds on a large table) and adds two indexes on `telemetry_events` (the
 indexes are made at boot before the API listens; the totals right after it starts listening).
 
+> **Before deploying, count the events.** Building the totals blocks the API (checkout included) for a
+> few seconds per million events. As the deploy user, in `server/`:
+> `node scripts/query.js --sql "SELECT COUNT(*) AS events FROM telemetry_events"`. With several million,
+> deploy at a quiet hour.
+>
+> **Rolling back is not free.** An API from before this release prunes events older than 90 days
+> without writing their daily totals first, so every day it deletes while it runs stays a permanent gap
+> in the 12-month and all-time views. Roll back only for a real fault, and move forward again soon.
+
 1. **Deploy the API first.** The order request now carries `meta.templateKey`, which an API from
    before this release rejects as an unknown field, so checkout would fail if the new site build
    were served against it. Both workflows already do it in this order: they ship and reload the API,
