@@ -76,12 +76,14 @@ const routeOf = (path: unknown) => {
 };
 const sourceDim = (s: string | undefined) => (s === undefined ? 'unknown' : SOURCE_RE.test(s) ? s : 'other');
 
-/** Keep the largest MAX_SOURCES keys; the rest are folded into `other`. */
+/** Keep the largest MAX_SOURCES keys (the open labels direct and unknown stay outside the cap); the rest are folded into `other`. */
 function capSources(c: Counter): Counter {
-  if (c.size <= MAX_SOURCES) return c;
-  const sorted = [...c.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-  const out: Counter = new Map(sorted.slice(0, MAX_SOURCES));
-  for (const [, v] of sorted.slice(MAX_SOURCES)) bump(out, 'other', v);
+  const ranked = [...c.entries()].filter(([k]) => !OPEN_SOURCES.includes(k));
+  if (ranked.length <= MAX_SOURCES) return c;
+  ranked.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  const out: Counter = new Map([...c.entries()].filter(([k]) => OPEN_SOURCES.includes(k)));
+  for (const [k, v] of ranked.slice(0, MAX_SOURCES)) out.set(k, v);
+  for (const [, v] of ranked.slice(MAX_SOURCES)) bump(out, 'other', v);
   return out;
 }
 
@@ -310,7 +312,7 @@ export class RollupService {
     }
 
     // A source with few sessions that day could name one person: it joins `other` in every by-source metric (except the fixed labels direct and unknown).
-    const named = new Set([...sessionsBySource].filter(([k, n]) => n >= MIN_SOURCE_SESSIONS || OPEN_SOURCES.includes(k)).map(([k]) => k));
+    const named = new Set([...OPEN_SOURCES, ...[...sessionsBySource].filter(([, n]) => n >= MIN_SOURCE_SESSIONS).map(([k]) => k)]);
     const fold = (c: Counter): Counter => {
       const out: Counter = new Map();
       for (const [k, v] of c) bump(out, named.has(k) ? k : 'other', v);

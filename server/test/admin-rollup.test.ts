@@ -144,6 +144,26 @@ describe('rollupDay', () => {
     expect(stats(db).get('sessions_by_source|other')).toBe(10 * MIN_SOURCE_SESSIONS);
   });
 
+  it('never folds direct or unknown into other under the 50-source cap', () => {
+    const { db, rollup } = setup();
+    seedVisit(db, { sessionId: 'd1', source: 'direct' });
+    ev(db, 1002, 'd1', 'vd1', { path: '/' });
+    ev(db, 1002, 'u1', 'vu1', { path: '/' });
+    for (let i = 0; i < 55; i++) {
+      for (let k = 0; k < MIN_SOURCE_SESSIONS + 1; k++) {
+        const sid = `m${i}_${k}`;
+        seedVisit(db, { sessionId: sid, source: `campaign:m${String(i).padStart(2, '0')}` });
+        ev(db, 1002, sid, `v${sid}`, { path: '/' });
+      }
+    }
+    rollup.rollupDay(DAY);
+    const s = stats(db);
+    expect(s.get('sessions_by_source|direct')).toBe(1);
+    expect(s.get('sessions_by_source|unknown')).toBe(1);
+    expect(s.get('sessions_by_source|other')).toBe(5 * (MIN_SOURCE_SESSIONS + 1));
+    expect([...s.keys()].filter(k => k.startsWith('sessions_by_source|')).length).toBe(53);
+  });
+
   it('folds a source with fewer than the minimum sessions into other, orders and revenue too', () => {
     const { db, rollup } = setup();
     const rare = seedOrder(db, { id: 'RARE', captured_at: AT });
@@ -424,11 +444,13 @@ describe('every paid order counts on its day', () => {
   it('puts an order with no 2102 under unknown/unknown', () => {
     const { db, rollup } = setup();
     seedOrder(db, { id: 'NOEVT', captured_at: AT });
+    seedVisit(db, { sessionId: 'a', source: 'direct' });
     ev(db, 1002, 'a', 'va', { path: '/' });
     rollup.rollupDay(DAY);
     expect(stats(db).get('orders_by_source|unknown')).toBe(1);
     expect(stats(db).get('orders_by_device|unknown')).toBe(1);
     expect(stats(db).get('revenue_cents_by_source|unknown')).toBe(899);
+    expect(stats(db).has('orders_by_source|other')).toBe(false);
   });
 
   it('puts an order from a robot session under unknown/unknown and out of the funnel', () => {
@@ -437,9 +459,12 @@ describe('every paid order counts on its day', () => {
     seedVisit(db, { sessionId: 'bot', isBot: true, device: 'phone', source: 'google' });
     ev(db, 1002, 'bot', 'vb', { path: '/' });
     seedEvent(db, { code: 2102, sessionId: 'bot', ts: AT, source: 'server', props: { orderId: 'BOTORD' } });
+    seedVisit(db, { sessionId: 'human', source: 'direct' });
     ev(db, 1002, 'human', 'vh', { path: '/' });
     rollup.rollupDay(DAY);
     const s = stats(db);
+    expect(s.get('orders_by_source|unknown')).toBe(1);
+    expect(s.get('revenue_cents_by_source|unknown')).toBe(899);
     expect(s.get('orders_by_device|unknown')).toBe(1);
     expect(s.get('orders_by_device|phone')).toBeUndefined();
     expect(s.get('funnel_stage|paid')).toBe(0);
