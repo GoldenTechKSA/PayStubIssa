@@ -21,6 +21,8 @@ export const createOrderSchema = cartSchema.extend({
     .object({
       attestedAt: z.string().datetime({ offset: true }).optional(),
       templateId: z.union([z.number().int(), z.string().max(64)]).optional(),
+      /** The template's stable name, the template-<name> folder (the gallery position can move). */
+      templateKey: z.string().max(64).regex(/^template-[a-z0-9-]+$/).optional(),
       termsVersion: z.string().max(32).optional(),
     })
     .strict()

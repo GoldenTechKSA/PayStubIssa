@@ -22,6 +22,8 @@ describe('client site codes', () => {
     expect(T.WIZARD_ENTERED.code).toBe(1101);
     expect(T.WIZARD_STEP_COMPLETED.code).toBe(1103);
     expect(T.TEMPLATE_SELECTED.code).toBe(1201);
+    expect(T.TEMPLATE_CONFIRMED.code).toBe(1202);
+    expect(T.TEMPLATE_CONFIRMED.props).toEqual(['templateKey']);
     expect(T.PAYMENT_ORDER_CREATED.code).toBe(1302);
     expect(T.PAYMENT_SUCCEEDED.code).toBe(1304);
     expect(T.PRINT_CLICKED.code).toBe(1401);

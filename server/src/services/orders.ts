@@ -22,6 +22,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export interface ClientMeta {
   attestedAt?: string;
   templateId?: number | string;
+  /** The template's stable name (the template-<name> folder). */
+  templateKey?: string;
   /** Which Terms / Privacy Policy revision the customer ticked "I agree" to. */
   termsVersion?: string;
   userAgent?: string;

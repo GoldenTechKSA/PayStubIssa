@@ -27,6 +27,8 @@ export interface Cart {
 export interface OrderMeta {
   attestedAt?: string;
   templateId?: number | string;
+  /** The template's stable name (the template-<name> folder), derived from the config path. */
+  templateKey?: string;
   /** Version of the Terms / Privacy Policy the customer agreed to at checkout (POLICIES_VERSION). */
   termsVersion?: string;
 }
