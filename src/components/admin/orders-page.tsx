@@ -6,7 +6,7 @@ import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import { adminApi, AdminApiError } from './admin-api';
 import { useAdminAuth } from './admin-auth';
 import type { OrderListItem } from './api-types';
-import { formatCents, formatWhen } from './format';
+import { formatCents, formatWhen, shortId } from './format';
 import { StatusLabel } from './status-label';
 
 const FILTERS: Array<{ label: string; value: string }> = [
@@ -166,7 +166,7 @@ export default function OrdersPage() {
                 <TableRow key={o.id}>
                   <TableCell>{formatWhen(o.at, zone)}</TableCell>
                   <TableCell>
-                    <Link component={RouterLink} to={`/admin/orders/${encodeURIComponent(o.id)}`} title={o.id}>{o.id.slice(0, 8)}</Link>
+                    <Link component={RouterLink} to={`/admin/orders/${encodeURIComponent(o.id)}`} title={o.id}>{shortId(o.id)}</Link>
                   </TableCell>
                   <TableCell align="right">{o.stubs === null ? '—' : o.stubs}</TableCell>
                   <TableCell align="right">{formatCents(o.cents)}</TableCell>

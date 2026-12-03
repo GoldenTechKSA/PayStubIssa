@@ -6,7 +6,7 @@ import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import { adminApi, AdminApiError } from './admin-api';
 import { useAdminAuth } from './admin-auth';
 import type { AuditEvent, AuditRow, OperationsResponse, OpsRange } from './api-types';
-import { formatBytes, formatCents, formatDay, formatHour, formatMs, formatWhen } from './format';
+import { formatBytes, formatCents, formatDay, formatMs, formatWhen, hourLabels, shortId } from './format';
 import { StatTile } from './stat-tile';
 import { TrendChart } from './trend-chart';
 
@@ -128,6 +128,8 @@ function OperationsBody({ data, tz }: { data: OperationsResponse; tz: string }) 
   const restartsText = api.restarts > 0 ? `${count(api.restarts)} ${api.restarts === 1 ? 'restart' : 'restarts'} in this period` : undefined;
   const diskText = storage.diskUsedShare === null ? EM_DASH : `${Math.round(storage.diskUsedShare * 100)}%`;
   const errorRateText = api.errorRate === null ? EM_DASH : `${(api.errorRate * 100).toFixed(1)}%`;
+  // Hourly buckets are UTC hours, labelled in the admin time zone: exact for whole-hour zones.
+  const hourText = hourly ? new Map(hourLabels(data.errorsOverTime.map(p => p.at), tz).map((l, i) => [data.errorsOverTime[i].at, l])) : null;
   const series = [
     { label: 'In the browser', points: data.errorsOverTime.map(p => ({ day: p.at, value: p.browser })) },
     { label: 'On the server', points: data.errorsOverTime.map(p => ({ day: p.at, value: p.server })), muted: true },
@@ -171,7 +173,7 @@ function OperationsBody({ data, tz }: { data: OperationsResponse; tz: string }) 
       <Card title="Errors over time">
         <TrendChart
           series={series} format={v => count(v)} emptyMax={10}
-          labelOf={hourly ? (k => formatHour(k, tz)) : undefined} unit={hourly ? 'hour' : 'day'}
+          labelOf={hourText ? (k => hourText.get(k) ?? k) : undefined} unit={hourly ? 'hour' : 'day'}
         />
       </Card>
 
@@ -313,7 +315,7 @@ function OperationsBody({ data, tz }: { data: OperationsResponse; tz: string }) 
                       {a.event === 'order_viewed' && a.orderId && (
                         <>
                           {' '}
-                          <Link component={RouterLink} to={`/admin/orders/${encodeURIComponent(a.orderId)}`} title={a.orderId}>{a.orderId.slice(0, 8)}</Link>
+                          <Link component={RouterLink} to={`/admin/orders/${encodeURIComponent(a.orderId)}`} title={a.orderId}>{shortId(a.orderId)}</Link>
                         </>
                       )}
                     </TableCell>

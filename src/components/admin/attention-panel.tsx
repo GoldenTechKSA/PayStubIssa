@@ -9,10 +9,18 @@ const LEVELS: Record<AttentionLevel, { word: string; color: string }> = {
   warning: { word: 'Warning', color: 'warning.main' },
 };
 
+/** The admin pages an item may point at. `section` comes from the server: only these keys become a link. */
+const SECTION_PATHS: Record<NonNullable<AttentionItem['link']>['section'], string> = {
+  orders: '/admin/orders',
+  sales: '/admin/sales',
+  operations: '/admin/operations',
+};
+
 function targetOf(item: AttentionItem): string | null {
   if (!item.link) return null;
   if (item.link.orderId) return `/admin/orders/${encodeURIComponent(item.link.orderId)}`;
-  return `/admin/${item.link.section}`;
+  const known = Object.prototype.hasOwnProperty.call(SECTION_PATHS, item.link.section);
+  return known ? SECTION_PATHS[item.link.section] : null;
 }
 
 /** What needs the operator's eye, worst first. The level is always a word beside its dot. */

@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@jest/globals';
-import { formatCents, formatDelta, formatRate, formatWhen } from '../components/admin/format';
+import { formatCents, formatDelta, formatHour, formatRate, formatWhen, hourLabels, shortId } from '../components/admin/format';
 
 describe('admin formatting', () => {
   it('formats cents through Intl, and null as a dash', () => {
@@ -26,5 +26,39 @@ describe('admin formatting', () => {
     const text = formatWhen('2026-12-02T08:30:00Z', 'America/Los_Angeles');
     expect(text).toContain('Dec 2, 2026');
     expect(text).toMatch(/12:30\s?AM/);
+  });
+
+  describe('hourly labels', () => {
+    const LA = 'America/Los_Angeles';
+
+    it('changes the weekday across local midnight', () => {
+      const before = formatHour('2026-12-03T07:59:00.000Z', LA);
+      const after = formatHour('2026-12-03T08:00:00.000Z', LA);
+      expect(before).toMatch(/^Wed.*11 PM$/);
+      expect(after).toMatch(/^Thu.*12 AM$/);
+    });
+
+    it('leaves every label plain on an ordinary day and on the spring-forward day', () => {
+      const hours = (start: string) => Array.from({ length: 24 }, (_, h) => new Date(Date.parse(start) + h * 3600_000).toISOString());
+      for (const start of ['2026-12-02T00:00:00.000Z', '2026-03-08T00:00:00.000Z']) {
+        const labels = hourLabels(hours(start), LA);
+        expect(new Set(labels).size).toBe(24);
+        expect(labels.some(l => /P[DS]T/.test(l))).toBe(false);
+      }
+    });
+
+    it('adds the zone abbreviation only to the repeated hour of the fall-back night', () => {
+      const isos = Array.from({ length: 24 }, (_, h) => new Date(Date.parse('2026-11-01T00:00:00.000Z') + h * 3600_000).toISOString());
+      const labels = hourLabels(isos, LA);
+      expect(new Set(labels).size).toBe(24);
+      const i = isos.indexOf('2026-11-01T08:00:00.000Z');
+      expect(labels[i]).toMatch(/Sun.*1 AM PDT$/);
+      expect(labels[i + 1]).toMatch(/Sun.*1 AM PST$/);
+      expect(labels.filter(l => /P[DS]T/.test(l))).toHaveLength(2);
+    });
+  });
+
+  it('shortens an order id to its first eight characters', () => {
+    expect(shortId('ord_12345678abcdef')).toBe('ord_1234');
   });
 });

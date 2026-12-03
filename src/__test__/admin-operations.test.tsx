@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { ThemeProvider } from '@mui/material';
 import theme from '../theme/theme';
 import App from '../components/app';
-import { formatBytes, formatCents, formatDay, formatMs } from '../components/admin/format';
+import { formatBytes, formatCents, formatDay, formatHour, formatMs } from '../components/admin/format';
 import type { OperationsResponse } from '../components/admin/api-types';
 
 type Reply = { status: number; type?: string; body?: unknown };
@@ -153,6 +153,12 @@ describe('Operations page', () => {
     const table = within(chart).getByRole('table', { name: /In the browser by hour/ });
     expect(within(table).getAllByRole('columnheader').map(c => c.textContent)).toEqual(['Hour', 'In the browser', 'On the server']);
     expect(within(table).getAllByRole('row')).toHaveLength(25);
+    const firstRow = within(table).getAllByRole('row')[1];
+    expect(within(firstRow).getAllByRole('cell')[0].textContent).toBe(formatHour(FIXTURE.errorsOverTime[0].at, SESSION.tz));
+    const legend = chart.querySelector('.MuiChartsLegend-root') as HTMLElement;
+    expect(legend).not.toBeNull();
+    expect(within(legend).getByText('In the browser')).toBeTruthy();
+    expect(within(legend).getByText('On the server')).toBeTruthy();
   });
 
   it('lists every checkout count and flags a PDF failure rate above normal', async () => {
