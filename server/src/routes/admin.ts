@@ -3,6 +3,8 @@ import rateLimit from 'express-rate-limit';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { AdminAuthService } from '../admin/auth-service';
+import { salesSummary } from '../admin/metrics/sales';
+import { RANGE_KEYS, type RangeKey } from '../admin/time';
 import { HttpError } from '../lib/errors';
 import type { PriceTier } from '../services/pricing';
 
@@ -114,6 +116,12 @@ export function adminRouter(deps: AdminDeps | null): express.Router {
       return;
     }
     next();
+  });
+
+  router.get('/sales', (req, res) => {
+    const range = (req.query.range ?? '30d') as RangeKey;
+    if (typeof range !== 'string' || !RANGE_KEYS.includes(range)) throw new HttpError(400, 'BAD_RANGE', 'Unknown range.');
+    res.json(salesSummary(deps.readDb, deps.ctx, range));
   });
 
   deps.extraRoutes?.(router);
