@@ -3,6 +3,7 @@ import { openDatabase } from './db';
 import { createPayPalClient } from './services/paypal';
 import { OrderService } from './services/orders';
 import { TelemetryService } from './services/telemetry';
+import { RollupService, startHourlyRollup } from './admin/rollup';
 import { WebhookService } from './services/webhooks';
 import { wireAdmin } from './admin/wire';
 import { createApp } from './app';
@@ -40,11 +41,19 @@ function main(): void {
     retentionDays: config.ORDER_RETENTION_DAYS,
   });
 
+  const rollup = new RollupService({
+    db,
+    tz: config.ADMIN_TIMEZONE,
+    paypalEnv: config.PAYPAL_ENV,
+    retentionDays: config.TELEMETRY_RETENTION_DAYS,
+  });
   const telemetry = new TelemetryService({
     db,
+    beforePrune: () => rollup.run(),
     enabled: config.TELEMETRY_ENABLED,
     retentionDays: config.TELEMETRY_RETENTION_DAYS,
     maxRows: config.TELEMETRY_MAX_ROWS,
+    timeZone: config.ADMIN_TIMEZONE,
   });
 
   const webhooks = new WebhookService({ db, paypal, webhookId: config.PAYPAL_WEBHOOK_ID });
@@ -56,8 +65,10 @@ function main(): void {
   const admin = adminWiring?.deps ?? null;
 
   const app = createApp({ config, orders, telemetry, webhooks, admin });
+  let stopRollup: (() => void) | null = null;
   const server = app.listen(config.PORT, config.HOST, () => {
     telemetry.startPruneTimer();
+    stopRollup = startHourlyRollup(rollup);
     orders.startPruneTimer();
     console.log(
       `[api] listening on http://${config.HOST}:${config.PORT} ` +
@@ -68,6 +79,7 @@ function main(): void {
   const shutdown = (signal: string) => {
     console.log(`[api] ${signal} received, shutting down`);
     telemetry.stopPruneTimer();
+    stopRollup?.();
     orders.stopPruneTimer();
     server.close(() => {
       adminWiring?.stop();

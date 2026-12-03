@@ -1,72 +1,62 @@
 import type Database from 'better-sqlite3';
 import type { AdminCtx } from '../../routes/admin';
 import type { AuditRow } from '../auth-service';
+import { fitsRawLimit, RAW_EVENT_LIMIT, windowData, type FunnelStage } from '../rollup';
 import { rangeBounds, type RangeKey } from '../time';
 import type { Delta, OverviewResponse } from '../types';
-import { BOT_UA_PATTERNS, attentionItems } from './attention';
+import { attentionItems } from './attention';
 import { listOrders } from './orders';
 import { salesSummary } from './sales';
+import { sourceRows } from './visitors';
 
 /** Visitor data is kept for 90 days, so these ranges have no visitor figures. */
 const VISITOR_RANGES: RangeKey[] = ['today', '7d', '30d', '90d'];
 
-const botParams = Object.fromEntries(BOT_UA_PATTERNS.map((p, i) => [`bot${i}`, p]));
-/** True for events whose session has an event from a robot; SQL over `telemetry_events` aliased `e`. */
-const NOT_BOT = `(e.session_id IS NULL OR e.session_id NOT IN (
-  SELECT b.session_id FROM telemetry_events b
-   WHERE b.session_id IS NOT NULL AND b.user_agent IS NOT NULL AND b.ts >= @from AND b.ts < @to
-     AND (${BOT_UA_PATTERNS.map((_, i) => `instr(lower(b.user_agent), @bot${i}) > 0`).join(' OR ')})))`;
-
-const get = (db: Database.Database, sql: string, params: object) => (db.prepare(sql).get({ ...botParams, ...params }) as { n: number }).n;
-
-function visitorsIn(db: Database.Database, from: string, to: string): number {
-  return get(
-    db,
-    `SELECT COUNT(DISTINCT e.visitor_id) AS n FROM telemetry_events e
-      WHERE e.source = 'client' AND e.visitor_id IS NOT NULL AND e.ts >= @from AND e.ts < @to AND ${NOT_BOT}`,
-    { from, to },
-  );
+/** Distinct visitors of the given sessions, read from their client events in the window [from, to). */
+export function visitorsOfSessions(db: Database.Database, from: string, to: string, sessions: Iterable<string>): Set<string> {
+  const ids = [...sessions];
+  if (ids.length === 0) return new Set();
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT visitor_id FROM telemetry_events
+        WHERE source = 'client' AND visitor_id IS NOT NULL AND ts >= ? AND ts < ? AND session_id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(from, to, JSON.stringify(ids)) as { visitor_id: string }[];
+  return new Set(rows.map(r => r.visitor_id));
 }
 
-function stageSessions(db: Database.Database, from: string, to: string, env: string, where: string): number {
-  return get(
-    db,
-    `SELECT COUNT(DISTINCT e.session_id) AS n FROM telemetry_events e
-      WHERE e.session_id IS NOT NULL AND e.ts >= @from AND e.ts < @to AND ${where} AND ${NOT_BOT}`,
-    { from, to, env },
-  );
-}
-
+/**
+ * Visitor and funnel figures from the same definitions as the roll-up (`windowData`): a robot is a session whose
+ * visit row says so, or, with no visit row, any event of it with a robot's user agent, whatever day that event falls on.
+ * A buyer is a visitor of a session that paid (a paid order's earliest [2102], robots left out). A window holding more
+ * events than the raw-event limit is not read: the figures come back null and `tooManyVisits` says why.
+ */
 function visitorFigures(db: Database.Database, ctx: AdminCtx, range: RangeKey) {
-  if (!VISITOR_RANGES.includes(range)) return { visitors: null, funnel: null, buyers: 0, visitorCount: 0 };
+  const none = { visitors: null, funnel: null, buyers: 0, visitorCount: 0, buyersBySource: null, tooManyVisits: false };
+  if (!VISITOR_RANGES.includes(range)) return none;
   const b = rangeBounds(range, ctx.now(), ctx.tz);
-  const from = b.from!;
-  const stage = (where: string) => stageSessions(db, from, b.to, ctx.paypalEnv, where);
-  const paidWhere = `e.code = 2102 AND json_extract(e.props_json, '$.orderId') IN (
-    SELECT id FROM orders WHERE status = 'COMPLETED' AND paypal_env = @env AND corrects_order_id IS NULL)`;
-  const visitorCount = visitorsIn(db, from, b.to);
-  const buyers = get(
-    db,
-    `SELECT COUNT(DISTINCT e.visitor_id) AS n FROM telemetry_events e
-      WHERE e.source = 'client' AND e.visitor_id IS NOT NULL AND e.ts >= @from AND e.ts < @to AND ${NOT_BOT}
-        AND e.session_id IN (SELECT p.session_id FROM telemetry_events p
-                              WHERE p.session_id IS NOT NULL AND p.ts >= @from AND p.ts < @to AND p.code = 2102
-                                AND json_extract(p.props_json, '$.orderId') IN (
-                                  SELECT id FROM orders WHERE status = 'COMPLETED' AND paypal_env = @env AND corrects_order_id IS NULL))`,
-    { from, to: b.to, env: ctx.paypalEnv },
-  );
-  const visitors: Delta = {
-    value: visitorCount,
-    previous: b.prevFrom === null || b.prevTo === null ? null : visitorsIn(db, b.prevFrom, b.prevTo),
-  };
+  const limit = ctx.rawEventLimit ?? RAW_EVENT_LIMIT;
+  if (!fitsRawLimit(db, b.from!, b.to, limit)) return { ...none, tooManyVisits: true };
+  const w = windowData(db, ctx.paypalEnv, b.from!, b.to, {}, { newVisitors: false });
+  const prev =
+    b.prevFrom === null || b.prevTo === null || !fitsRawLimit(db, b.prevFrom, b.prevTo, limit)
+      ? null
+      : windowData(db, ctx.paypalEnv, b.prevFrom, b.prevTo, {}, { newVisitors: false, orders: false });
+  const visitorCount = w.visitors.size;
+  const buyers = visitorsOfSessions(db, b.from!, b.to, w.paidBySession.keys()).size;
+  const visitors: Delta = { value: visitorCount, previous: prev ? prev.visitors.size : null };
+  const stage = (s: FunnelStage) => w.stages.get(s)!.size;
   const funnel: NonNullable<OverviewResponse['funnel']> = [
-    { stage: 'visited', sessions: stage("e.source = 'client'") },
-    { stage: 'started', sessions: stage('e.code = 1101') },
-    { stage: 'review', sessions: stage("e.code = 1103 AND json_extract(e.props_json, '$.step') = 4") },
-    { stage: 'paypal', sessions: stage('e.code = 1302') },
-    { stage: 'paid', sessions: stage(paidWhere) },
+    { stage: 'visited', sessions: stage('visited') },
+    { stage: 'started', sessions: stage('started') },
+    { stage: 'review', sessions: stage('step5') },
+    { stage: 'paypal', sessions: stage('paypal') },
+    { stage: 'paid', sessions: stage('paid') },
   ];
-  return { visitors, funnel, buyers, visitorCount };
+  const buyersBySource = sourceRows({ sessions: w.sessionsBySource, started: w.startedBySource, orders: w.ordersBySource, revenue: w.revenueBySource })
+    .filter(r => r.buyers > 0)
+    .sort((x, y) => y.revenueCents - x.revenueCents || (x.source < y.source ? -1 : 1));
+  return { visitors, funnel, buyers, visitorCount, buyersBySource, tooManyVisits: false };
 }
 
 export function overview(
@@ -76,7 +66,7 @@ export function overview(
   extra: { webhookConfigured: boolean; audit: AuditRow[] },
 ): OverviewResponse {
   const sales = salesSummary(db, ctx, range);
-  const { visitors, funnel, buyers, visitorCount } = visitorFigures(db, ctx, range);
+  const { visitors, funnel, buyers, visitorCount, buyersBySource, tooManyVisits } = visitorFigures(db, ctx, range);
   const paid = sales.paidOrders.value;
   return {
     range,
@@ -84,6 +74,7 @@ export function overview(
     revenueCents: sales.grossCents,
     paidOrders: sales.paidOrders,
     visitors,
+    tooManyVisits,
     conversion: { rate: visitors !== null && visitorCount > 0 ? buyers / visitorCount : null, buyers, visitors: visitorCount },
     averageOrderCents: paid > 0 ? Math.round(sales.grossCents.value / paid) : null,
     stubsPerOrder: sales.stubsPerOrder,
@@ -91,6 +82,7 @@ export function overview(
     refundedOrders: sales.refundedOrders,
     revenueByDay: sales.revenueByDay,
     funnel,
+    buyersBySource,
     latestOrders: listOrders(db, ctx, { filter: 'all' }).items.slice(0, 5),
   };
 }

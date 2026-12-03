@@ -1,12 +1,15 @@
 import { T, formatLine, type SiteCode } from '../telemetry/codes';
 import { isAdminPath } from '../constants/page-meta';
 import { isOptedOut } from '../utils/telemetry-optout';
+import type { VisitOrigin } from '../utils/visit-origin';
 import type { Props, TelemetryConfig, TelemetryEvent, TelemetryIds } from '../types/telemetry';
 
 export const VISITOR_KEY = 'paystubissa.telemetry.visitor';
 /** JSON `{ id, lastSeen }` in sessionStorage: survives a reload, not a closed tab. */
 export const SESSION_KEY = 'paystubissa.telemetry.session';
 /** Key the previous telemetry client used; migrated on first run so return visitors keep their id. */
+/** sessionStorage: the session id `[1006] visit.started` was already sent for. */
+export const VISIT_KEY = 'paystubissa.telemetry.visit';
 export const LEGACY_VISITOR_KEY = 'telemetry_user_id';
 export const SESSION_IDLE_MS = 30 * 60 * 1000;
 export const MAX_QUEUE = 200;
@@ -81,6 +84,7 @@ export class TelemetryService {
   private unloadInstalled = false;
   private warnedThisSession = false;
   private inFlight: Promise<void> | null = null;
+  private visitSent = false;
 
   constructor(deps: TelemetryDeps = {}) {
     this.local = deps.local !== undefined ? deps.local : safeStorage(() => window.localStorage);
@@ -129,9 +133,7 @@ export class TelemetryService {
 
   /** Queue one event. Never throws; a no-op when telemetry is disabled. */
   emit(site: SiteCode, props?: Props): void {
-    if (!this.config.enabled) return;
-    // The operator's own browser and the admin pages stay out of the site's analytics.
-    if (isOptedOut() || isAdminPath(window.location.pathname)) return;
+    if (!this.accepting()) return;
     try {
       const clean = props ? this.truncate(props) : undefined;
       const event: TelemetryEvent = { code: site.code, name: site.name, level: site.level, ts: this.now() };
@@ -140,6 +142,28 @@ export class TelemetryService {
       this.touchSession();
       if (this.config.consoleEcho) this.echo(formatLine(site, clean));
       if (this.queue.length >= this.config.batchSize) void this.flush();
+    } catch {
+      /* telemetry must never surface into the app */
+    }
+  }
+
+  /**
+   * Queue `[1006] visit.started` once per session id (remembered in sessionStorage, and in
+   * memory for the page load when storage is unavailable). A visit that was suppressed
+   * (opted out, admin page, telemetry off) is not remembered, so a later public page counts.
+   */
+  recordVisit(origin: VisitOrigin): void {
+    try {
+      if (this.visitSent || !this.accepting()) return;
+      let sent: string | null = null;
+      try { sent = this.session?.getItem(VISIT_KEY) ?? null; } catch { /* unavailable */ }
+      if (sent === this.sessionId) {
+        this.visitSent = true;
+        return;
+      }
+      this.visitSent = true;
+      try { this.session?.setItem(VISIT_KEY, this.sessionId); } catch { /* memory flag covers it */ }
+      this.emit(T.VISIT_STARTED, origin as unknown as Props);
     } catch {
       /* telemetry must never surface into the app */
     }
@@ -197,6 +221,16 @@ export class TelemetryService {
   }
 
   // --- internals -------------------------------------------------------------
+
+  /** False when telemetry is off, the operator opted out, or the page is an admin page. */
+  private accepting(): boolean {
+    if (!this.config.enabled) return false;
+    try {
+      return !(isOptedOut() || isAdminPath(window.location.pathname));
+    } catch {
+      return false;
+    }
+  }
 
   private push(event: TelemetryEvent): void {
     this.queue.push(event);

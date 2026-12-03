@@ -30,3 +30,17 @@ export function formatWhen(iso: string, tz: string): string {
     return iso;
   }
 }
+
+/** 'YYYY-MM-DD' as a plain calendar date ("Nov 5, 2026"); anything else comes back unchanged. */
+export function formatDay(day: string): string {
+  const d = new Date(`${day}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return day;
+  return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'medium' }).format(d);
+}
+
+/** Seconds as m:ss, or a dash when there is no figure. */
+export function formatDuration(seconds: number | null): string {
+  if (seconds === null) return EM_DASH;
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}

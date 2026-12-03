@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, ReactNode } from 'react';
 import { telemetry, TelemetryService } from '../services/telemetry-service';
 import { T } from '../telemetry/codes';
+import { visitOrigin } from '../utils/visit-origin';
 import type { TelemetryConfig } from '../types/telemetry';
 
 interface TelemetryContextType {
@@ -40,6 +41,16 @@ export const TelemetryProvider: React.FC<TelemetryProviderProps> = ({ children, 
     telemetry.start(config);
     telemetry.installGlobalErrorHandlers(window);
     telemetry.emit(T.APP_LOADED, { path: window.location.pathname });
+    try {
+      telemetry.recordVisit(visitOrigin({
+        referrer: document.referrer,
+        href: window.location.href,
+        ownHost: window.location.hostname,
+        webdriver: navigator.webdriver,
+      }));
+    } catch {
+      /* reading the page must never break it */
+    }
     reportPageLoad();
     // Runs once per page; config changes after mount are applied by the next start() caller.
     // eslint-disable-next-line react-hooks/exhaustive-deps

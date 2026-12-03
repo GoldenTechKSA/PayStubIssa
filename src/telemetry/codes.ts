@@ -30,6 +30,7 @@ export const ALLOWED_PROP_KEYS: ReadonlySet<string> = new Set([
   'templateId', 'templateKey', 'amountCents', 'stubCount', 'step', 'name', 'path', 'ms', 'orderId', 'code',
   'message', 'pages', 'attested', 'draftRestored', 'from', 'to', 'lastStep', 'component',
   'count', 'keys', 'reason', 'totalCents', 'captureId', 'capturedCents', 'currency', 'placement',
+  'referrerHost', 'utmSource', 'utmMedium', 'utmCampaign', 'landingPath', 'automated',
 ]);
 
 export const T = {
@@ -42,6 +43,11 @@ export const T = {
   // which the server keeps only for wizard step labels).
   OFFERS_TIER_SELECTED: { code: 1004, name: 'offers.tier_selected', level: 'info', props: ['stubCount'] },
   OFFERS_BUNDLE_CLICKED: { code: 1005, name: 'offers.bundle_clicked', level: 'info', props: ['placement'] },
+  // How the visit started: referrer host, campaign tags, landing path. Once per session.
+  VISIT_STARTED: {
+    code: 1006, name: 'visit.started', level: 'info',
+    props: ['referrerHost', 'utmSource', 'utmMedium', 'utmCampaign', 'landingPath', 'automated'],
+  },
 
   // 11xx — wizard
   WIZARD_ENTERED: { code: 1101, name: 'wizard.entered', level: 'info', props: ['draftRestored'] },

@@ -50,7 +50,7 @@ const dayString = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const dayMs = (day: string) => Date.parse(`${day}T00:00:00Z`);
 
 /** Calendar arithmetic on a 'YYYY-MM-DD' string (no time zone involved). */
-function addDays(day: string, n: number): string {
+export function addDays(day: string, n: number): string {
   return dayString(dayMs(day) + n * 86400000);
 }
 
@@ -64,12 +64,51 @@ export function localDay(iso: string, tz: string): string {
   return dayString(wallAsUtcMs(Date.parse(iso), tz));
 }
 
+/** Hour of the local day (0-23) of an instant. */
+export function localHour(iso: string, tz: string): number {
+  return new Date(wallAsUtcMs(Date.parse(iso), tz)).getUTCHours();
+}
+
 export function dayStartUtc(day: string, tz: string): string {
   const wall = dayMs(day);
   // Two passes settle the offset even when it differs at the guess and at midnight.
   let t = wall - offsetMs(wall, tz);
   t = wall - offsetMs(t, tz);
   return new Date(t).toISOString();
+}
+
+/**
+ * Local day and hour of instants inside the given local days (oldest first), from day boundaries worked out once with
+ * `dayStartUtc`: no Intl call per instant. An instant outside the days falls back to `localDay` / `localHour`; so does
+ * the hour on a day that is not 24 hours long (a clock change).
+ */
+export function dayClock(days: readonly string[], tz: string): { dayOf: (iso: string) => string; hourOf: (iso: string) => number } {
+  const starts = days.map(d => dayStartUtc(d, tz));
+  const ends = days.map(d => dayStartUtc(addDays(d, 1), tz));
+  const startMs = starts.map(t => Date.parse(t));
+  const endMs = ends.map(t => Date.parse(t));
+  const indexOf = (iso: string): number => {
+    if (starts.length === 0 || iso < starts[0]) return -1;
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (iso >= starts[mid]) lo = mid;
+      else hi = mid - 1;
+    }
+    return iso < ends[lo] ? lo : -1;
+  };
+  return {
+    dayOf: iso => {
+      const i = indexOf(iso);
+      return i < 0 ? localDay(iso, tz) : days[i];
+    },
+    hourOf: iso => {
+      const i = indexOf(iso);
+      if (i < 0 || endMs[i] - startMs[i] !== 86400000) return localHour(iso, tz);
+      return Math.floor((Date.parse(iso) - startMs[i]) / 3600000);
+    },
+  };
 }
 
 function daysBetween(first: string, last: string): string[] {

@@ -72,12 +72,12 @@ export function seedCorrection(db: Database.Database, partial: SeedOrder = {}): 
 
 export function seedEvent(
   db: Database.Database,
-  e: { code: number; sessionId?: string | null; ts: string; props?: Record<string, unknown>; userAgent?: string | null; source?: 'client' | 'server' },
+  e: { code: number; sessionId?: string | null; visitorId?: string | null; ts: string; props?: Record<string, unknown>; userAgent?: string | null; source?: 'client' | 'server'; level?: 'info' | 'warn' | 'error' },
 ): void {
   db.prepare(
     `INSERT INTO telemetry_events (received_at, ts, source, visitor_id, session_id, code, name, level, props_json, user_agent)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'info', ?, ?)`,
-  ).run(e.ts, e.ts, e.source ?? 'client', null, e.sessionId ?? null, e.code, `EVT_${e.code}`, e.props ? JSON.stringify(e.props) : null, e.userAgent ?? null);
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(e.ts, e.ts, e.source ?? 'client', e.visitorId ?? null, e.sessionId ?? null, e.code, `EVT_${e.code}`, e.level ?? 'info', e.props ? JSON.stringify(e.props) : null, e.userAgent ?? null);
 }
 
 export function seedCorrectionCode(
@@ -96,4 +96,25 @@ export function seedWebhookEvent(
   db.prepare(
     'INSERT INTO paypal_webhook_events (id, event_type, received_at, outcome, order_id, capture_id, amount_cents) VALUES (?, ?, ?, ?, ?, NULL, ?)',
   ).run(e.id, e.eventType, e.receivedAt, e.outcome ?? 'recorded', e.orderId ?? null, e.amountCents ?? null);
+}
+
+/** A telemetry_visits row: a desktop, direct, non-bot visit on 2026-12-02 unless told otherwise. */
+export function seedVisit(
+  db: Database.Database,
+  v: { sessionId: string; visitorId?: string; startedAt?: string; localDay?: string; referrerHost?: string | null; source?: string; landingPath?: string | null; device?: string; isBot?: boolean },
+): void {
+  db.prepare(
+    `INSERT INTO telemetry_visits (session_id, visitor_id, started_at, local_day, referrer_host, source, utm_source, utm_medium, utm_campaign, landing_path, device, is_bot)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
+  ).run(
+    v.sessionId,
+    v.visitorId ?? `v_${v.sessionId}`,
+    v.startedAt ?? '2026-12-02T18:00:00.000Z',
+    v.localDay ?? '2026-12-02',
+    v.referrerHost ?? null,
+    v.source ?? 'direct',
+    v.landingPath === undefined ? '/' : v.landingPath,
+    v.device ?? 'desktop',
+    v.isBot ? 1 : 0,
+  );
 }

@@ -125,6 +125,7 @@ function OrderBody({ order: o, tz }: { order: OrderDetailResponse; tz: string })
         {o.couponCode && <Fact label="Coupon"><span>{o.couponCode}</span>{o.discountCents > 0 ? ` (${formatCents(o.discountCents)} off)` : ''}</Fact>}
         <Fact label="Created">{when(o.createdAt)}</Fact>
         {o.capturedAt && <Fact label="Captured">{when(o.capturedAt)}</Fact>}
+        {o.cameFrom && <Fact label="Came from">{`${o.cameFrom.sourceLabel}, ${o.cameFrom.device === 'unknown' ? 'unknown device' : o.cameFrom.device}`}</Fact>}
         <Fact label="Template">{o.templateKey ?? 'Before tracking by name'}</Fact>
         {o.termsVersion && <Fact label="Terms version">{o.termsVersion}</Fact>}
         {o.attestedAt && <Fact label="Attested">{when(o.attestedAt)}</Fact>}

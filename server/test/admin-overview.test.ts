@@ -5,11 +5,12 @@ import { createApp } from '../src/app';
 import { openDatabase } from '../src/db';
 import type { AuditRow } from '../src/admin/auth-service';
 import { ATTENTION, BOT_UA_PATTERNS, attentionItems } from '../src/admin/metrics/attention';
+import { BOT_UA_EXCEPTIONS } from '../src/admin/visit-classify';
 import { overview } from '../src/admin/metrics/overview';
 import { salesSummary } from '../src/admin/metrics/sales';
 import type { AdminCtx } from '../src/routes/admin';
 import { makeAdmin, makeService, makeTelemetry, makeWebhooks, rules, testConfig } from './helpers';
-import { seedCorrection, seedCorrectionCode, seedEvent, seedOrder } from './admin-fixtures';
+import { seedCorrection, seedCorrectionCode, seedEvent, seedOrder, seedVisit } from './admin-fixtures';
 
 const NOW = new Date('2026-12-02T20:00:00Z');
 const ctx: AdminCtx = { tz: 'America/Los_Angeles', paypalEnv: 'sandbox', tiers: rules.tiers.paystub, now: () => NOW };
@@ -195,6 +196,7 @@ describe('attention rules', () => {
   it('exports the thresholds and bot patterns as the brief states', () => {
     expect(ATTENTION.disputeDays).toBe(30);
     expect(BOT_UA_PATTERNS).toEqual(['bot', 'crawl', 'spider', 'headless', 'lighthouse', 'pingdom', 'uptime', 'monitor']);
+    expect(BOT_UA_EXCEPTIONS).toEqual(['cubot']);
   });
 });
 
@@ -227,6 +229,23 @@ describe('overview', () => {
     expect(o.latestOrders).toEqual([]);
     expect(o.visitors).toEqual({ value: 0, previous: 0 });
     expect(o.funnel!.map(f => f.sessions)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('never fails on a range over the raw-event limit: the visitor parts come back null and say why', () => {
+    const db = fresh();
+    seedOrder(db, { captured_at: ago(3 * HOUR) });
+    for (const s of ['A', 'B', 'C']) seedEvent(db, { code: 1002, sessionId: s, visitorId: `v${s}`, ts: ago(4 * HOUR), props: { path: '/' } });
+    const ok = overview(db, ctx, '7d', extra);
+    expect([ok.tooManyVisits, ok.visitors!.value]).toEqual([false, 3]);
+    const o = overview(db, { ...ctx, rawEventLimit: 2 }, '7d', extra);
+    expect([o.tooManyVisits, o.visitors, o.funnel, o.buyersBySource]).toEqual([true, null, null, null]);
+    expect(o.conversion).toEqual({ rate: null, buyers: 0, visitors: 0 });
+    expect(o.paidOrders.value).toBe(1);
+    // Only the previous period over the limit: the figure stays, its comparison goes.
+    for (const s of ['P', 'Q', 'R', 'S']) seedEvent(db, { code: 1002, sessionId: s, visitorId: `v${s}`, ts: ago(9 * DAY), props: { path: '/' } });
+    const prev = overview(db, { ...ctx, rawEventLimit: 3 }, '7d', extra);
+    expect([prev.tooManyVisits, prev.visitors]).toEqual([false, { value: 3, previous: null }]);
+    expect(overview(db, { ...ctx, rawEventLimit: 2 }, '12m', extra).tooManyVisits).toBe(false);
   });
 
   it('shows the latest five orders only', () => {
@@ -269,6 +288,58 @@ describe('overview', () => {
       { stage: 'paid', sessions: 1 },
     ]);
     expect(o.conversion).toEqual({ rate: 0.5, buyers: 1, visitors: 2 });
+  });
+
+  it('counts a Cubot phone as a visitor and drops other robots', () => {
+    const db = fresh();
+    const uas: Record<string, string> = {
+      cubot: 'Mozilla/5.0 (Linux; Android 13; CUBOT KINGKONG) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+      slack: 'Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)',
+      ads: 'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) Mobile/15E148 Safari/604.1 (compatible; AdsBot-Google-Mobile)',
+      foo: 'FooBot 1.0',
+      bing: 'Mozilla/5.0 (compatible; bingbot/2.0)',
+      google: 'Mozilla/5.0 (compatible; Googlebot/2.1)',
+    };
+    for (const [k, ua] of Object.entries(uas)) {
+      db.prepare(
+        `INSERT INTO telemetry_events (received_at, ts, source, visitor_id, session_id, code, name, level, user_agent)
+         VALUES (?, ?, 'client', ?, ?, 1001, 'E', 'info', ?)`,
+      ).run(ago(4 * HOUR), ago(4 * HOUR), `v_${k}`, `s_${k}`, ua);
+    }
+    expect(overview(db, ctx, '7d', extra).visitors!.value).toBe(1);
+  });
+
+  it('trusts the visit row over the user agent, and a robot session stays out whatever day its robot event falls on', () => {
+    const db = fresh();
+    seedVisit(db, { sessionId: 'R', visitorId: 'vr', isBot: true, startedAt: ago(4 * HOUR) });
+    seedEvent(db, { code: 1001, sessionId: 'R', visitorId: 'vr', ts: ago(4 * HOUR) });
+    // The visit row says it is a person: an event with a robot-like agent does not change that.
+    seedVisit(db, { sessionId: 'P', visitorId: 'vp', startedAt: ago(4 * HOUR) });
+    seedEvent(db, { code: 1001, sessionId: 'P', visitorId: 'vp', ts: ago(4 * HOUR), userAgent: 'Mozilla/5.0 (compatible; Googlebot/2.1)' });
+    // No visit row: a robot's agent on an event outside the range still marks the whole session.
+    seedEvent(db, { code: 1001, sessionId: 'Q', visitorId: 'vq', ts: ago(4 * HOUR) });
+    seedEvent(db, { code: 1001, sessionId: 'Q', visitorId: 'vq', ts: ago(30 * DAY), userAgent: 'HeadlessChrome/120' });
+    expect(overview(db, ctx, 'today', extra).visitors!.value).toBe(1);
+  });
+
+  it('lists paid orders by source, largest revenue first, for ranges with visitor data only', () => {
+    const db = fresh();
+    const a = seedOrder(db, { captured_at: ago(3 * HOUR) });
+    const b = seedOrder(db, { captured_at: ago(3 * HOUR), qty: 2, unitCents: 799 });
+    seedVisit(db, { sessionId: 'A', visitorId: 'va', source: 'google', startedAt: ago(4 * HOUR) });
+    seedEvent(db, { code: 1001, sessionId: 'A', visitorId: 'va', ts: ago(4 * HOUR) });
+    seedEvent(db, { code: 2102, sessionId: 'A', ts: ago(3 * HOUR), source: 'server', props: { orderId: a.id } });
+    seedVisit(db, { sessionId: 'B', visitorId: 'vb', source: 'campaign:spring', startedAt: ago(4 * HOUR) });
+    seedEvent(db, { code: 1001, sessionId: 'B', visitorId: 'vb', ts: ago(4 * HOUR) });
+    seedEvent(db, { code: 2102, sessionId: 'B', ts: ago(3 * HOUR), source: 'server', props: { orderId: b.id } });
+    seedVisit(db, { sessionId: 'C', visitorId: 'vc', source: 'direct', startedAt: ago(4 * HOUR) });
+    seedEvent(db, { code: 1001, sessionId: 'C', visitorId: 'vc', ts: ago(4 * HOUR) });
+    expect(overview(db, ctx, '7d', extra).buyersBySource).toEqual([
+      { source: 'campaign:spring', label: 'Campaign: spring', sessions: 1, started: 0, buyers: 1, revenueCents: 1598 },
+      { source: 'google', label: 'Google search', sessions: 1, started: 0, buyers: 1, revenueCents: 899 },
+    ]);
+    expect(overview(db, ctx, '12m', extra).buyersBySource).toBeNull();
+    expect(overview(fresh(), ctx, '7d', extra).buyersBySource).toEqual([]);
   });
 
   it('does not count a session whose only order is a correction as paid', () => {

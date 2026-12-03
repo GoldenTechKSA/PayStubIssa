@@ -5,7 +5,7 @@ import { openDatabase } from '../src/db';
 import { BadCursorError, listOrders, orderDetail, ordersCsv } from '../src/admin/metrics/orders';
 import type { AdminCtx } from '../src/routes/admin';
 import { makeAdmin, makeService, makeTelemetry, makeWebhooks, rules, testConfig } from './helpers';
-import { seedCorrection, seedCorrectionCode, seedEvent, seedOrder, seedWebhookEvent } from './admin-fixtures';
+import { seedCorrection, seedCorrectionCode, seedEvent, seedOrder, seedVisit, seedWebhookEvent } from './admin-fixtures';
 
 const NOW = new Date('2026-12-02T20:00:00Z');
 const ctx: AdminCtx = { tz: 'America/Los_Angeles', paypalEnv: 'sandbox', tiers: rules.tiers.paystub, now: () => NOW };
@@ -163,6 +163,46 @@ describe('orderDetail', () => {
     const open = seedOrder(db, { status: 'CREATED' });
     seedEvent(db, { code: 1302, sessionId: 'OPEN', ts: '2026-12-02T19:00:00.000Z', props: { orderId: open.id } });
     expect(orderDetail(db, ctx, open.id)!.timeline!.map(x => x.text)).toEqual(['Opened PayPal']);
+  });
+});
+
+describe('orderDetail cameFrom', () => {
+  it('names the source and device of the order session, nothing about the visitor', () => {
+    const db = fresh();
+    const o = seedOrder(db);
+    seedVisit(db, { sessionId: 'S', visitorId: 'secret-visitor', source: 'campaign:spring', device: 'phone' });
+    seedEvent(db, { code: 2102, sessionId: 'S', ts: '2026-12-02T18:00:00.000Z', props: { orderId: o.id } });
+    const d = orderDetail(db, ctx, o.id)!;
+    expect(d.cameFrom).toEqual({ sourceLabel: 'Campaign: spring', device: 'phone' });
+    expect(JSON.stringify(d.cameFrom)).not.toContain('secret-visitor');
+  });
+
+  it('follows the same session as the timeline, and is null without a visit row or a session', () => {
+    const db = fresh();
+    const two = seedOrder(db);
+    seedVisit(db, { sessionId: 'PAY', source: 'google', device: 'desktop' });
+    seedVisit(db, { sessionId: 'LATER', source: 'reddit', device: 'phone' });
+    seedEvent(db, { code: 2102, sessionId: 'PAY', ts: '2026-12-02T17:10:00.000Z', props: { orderId: two.id } });
+    seedEvent(db, { code: 1302, sessionId: 'LATER', ts: '2026-12-02T19:00:00.000Z', props: { orderId: two.id } });
+    expect(orderDetail(db, ctx, two.id)!.cameFrom).toEqual({ sourceLabel: 'Google search', device: 'desktop' });
+    const open = seedOrder(db, { status: 'CREATED' });
+    seedVisit(db, { sessionId: 'OPEN', source: 'reddit', device: 'phone' });
+    seedEvent(db, { code: 1302, sessionId: 'OPEN', ts: '2026-12-02T19:00:00.000Z', props: { orderId: open.id } });
+    expect(orderDetail(db, ctx, open.id)!.cameFrom).toEqual({ sourceLabel: 'Reddit', device: 'phone' });
+    const noVisit = seedOrder(db);
+    seedEvent(db, { code: 2102, sessionId: 'GONE', ts: '2026-12-02T17:10:00.000Z', props: { orderId: noVisit.id } });
+    expect(orderDetail(db, ctx, noVisit.id)!.cameFrom).toBeNull();
+    expect(orderDetail(db, ctx, seedOrder(db).id)!.cameFrom).toBeNull();
+  });
+
+  it('uses the earliest [2102], as the roll-up does, when a replayed capture logs another under a later session', () => {
+    const db = fresh();
+    const o = seedOrder(db, { captured_at: '2026-12-02T17:10:00.000Z' });
+    seedVisit(db, { sessionId: 'FIRST', source: 'google', device: 'phone' });
+    seedVisit(db, { sessionId: 'REPLAY', source: 'reddit', device: 'desktop' });
+    seedEvent(db, { code: 2102, sessionId: 'REPLAY', ts: '2026-12-03T09:00:00.000Z', props: { orderId: o.id } });
+    seedEvent(db, { code: 2102, sessionId: 'FIRST', ts: '2026-12-02T17:10:00.000Z', props: { orderId: o.id } });
+    expect(orderDetail(db, ctx, o.id)!.cameFrom).toEqual({ sourceLabel: 'Google search', device: 'phone' });
   });
 });
 

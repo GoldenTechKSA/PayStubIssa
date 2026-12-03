@@ -110,16 +110,15 @@ function weekdays(paid: Paid[]): SalesResponse['weekdays'] {
   return counts.map((orders, day) => ({ day: day as 0 | 1 | 2 | 3 | 4 | 5 | 6, orders }));
 }
 
-function templates(db: Database.Database, paid: Paid[], bounds: RangeBounds, range: RangeKey): SalesResponse['templates'] {
+function templates(db: Database.Database, paid: Paid[], bounds: RangeBounds, range: RangeKey, tz: string): SalesResponse['templates'] {
   const rows = new Map<string | null, { paid: number; confirmed: number | null }>();
-  const track = CONFIRMED_MAX_RANGES.includes(range);
   const row = (k: string | null) => {
     let r = rows.get(k);
-    if (!r) rows.set(k, (r = { paid: 0, confirmed: track ? 0 : null }));
+    if (!r) rows.set(k, (r = { paid: 0, confirmed: 0 }));
     return r;
   };
   for (const p of paid) row(p.facts.templateKey).paid += 1;
-  if (track) {
+  if (CONFIRMED_MAX_RANGES.includes(range)) {
     const found = db
       .prepare(
         `SELECT json_extract(props_json, '$.templateKey') AS k, COUNT(DISTINCT session_id) AS n
@@ -129,6 +128,16 @@ function templates(db: Database.Database, paid: Paid[], bounds: RangeBounds, ran
           GROUP BY k`,
       )
       .all({ from: bounds.from, to: bounds.to }) as { k: string; n: number }[];
+    for (const f of found) row(f.k).confirmed = f.n;
+  } else {
+    // 12m and all: the raw events are gone, so the permanent daily totals answer (one session is counted once per local day it confirmed on).
+    const found = db
+      .prepare(
+        `SELECT dim AS k, SUM(value) AS n FROM daily_stats
+          WHERE metric = 'template_confirmed' AND day LIKE '____-__-__' AND (@fromDay IS NULL OR day >= @fromDay) AND day < @toDay
+          GROUP BY dim`,
+      )
+      .all({ fromDay: bounds.from === null ? null : localDay(bounds.from, tz), toDay: localDay(bounds.to, tz) }) as { k: string; n: number }[];
     for (const f of found) row(f.k).confirmed = f.n;
   }
   return [...rows.entries()]
@@ -234,7 +243,7 @@ export function salesSummary(db: Database.Database, ctx: AdminCtx, range: RangeK
     coupons: byCoupon(paid),
     correctionCodes: correctionCodes(db, bounds, now.toISOString()),
     weekdays: weekdays(paid),
-    templates: templates(db, paid, bounds, range),
+    templates: templates(db, paid, bounds, range, ctx.tz),
     dispute: disputeSection(orders, ctx, bounds, paid.length >= MIN_ORDERS_FOR_RATE ? refundedOrders / paid.length : null),
   };
 }

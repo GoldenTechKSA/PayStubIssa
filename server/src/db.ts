@@ -123,6 +123,36 @@ const MIGRATIONS: string[] = [
    CREATE INDEX admin_audit_time ON admin_audit (at);
    CREATE INDEX admin_audit_event ON admin_audit (event, ip, at);
    CREATE TABLE admin_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+
+  // 6 - where each visit came from (referrer host and landing path only, no IP, no full URL),
+  // and daily roll-ups that outlive the raw telemetry. Additive: no existing table changes.
+  `CREATE TABLE telemetry_visits (
+     session_id    TEXT PRIMARY KEY,
+     visitor_id    TEXT NOT NULL,
+     started_at    TEXT NOT NULL,
+     local_day     TEXT NOT NULL,
+     referrer_host TEXT,
+     source        TEXT NOT NULL,
+     utm_source    TEXT,
+     utm_medium    TEXT,
+     utm_campaign  TEXT,
+     landing_path  TEXT,
+     device        TEXT NOT NULL,
+     is_bot        INTEGER NOT NULL
+   );
+   CREATE INDEX telemetry_visits_day ON telemetry_visits (local_day);
+   CREATE TABLE daily_stats (
+     day    TEXT NOT NULL,
+     metric TEXT NOT NULL,
+     dim    TEXT NOT NULL DEFAULT '',
+     value  REAL NOT NULL,
+     PRIMARY KEY (day, metric, dim)
+   );`,
+
+  // 7 - the daily roll-up reads telemetry by time of day and asks whether a visitor was seen before;
+  // without these it scans the whole table for each day.
+  `CREATE INDEX IF NOT EXISTS telemetry_events_ts ON telemetry_events (ts);
+   CREATE INDEX IF NOT EXISTS telemetry_events_visitor ON telemetry_events (visitor_id, ts);`,
 ];
 
 /** Open (creating if needed) the SQLite file and bring the schema up to date. */

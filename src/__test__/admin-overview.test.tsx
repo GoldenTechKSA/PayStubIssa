@@ -42,6 +42,7 @@ const FIXTURE: OverviewResponse = {
   revenueCents: { value: 123400, previous: 100000 },
   paidOrders: { value: 14, previous: 0 },
   visitors: { value: 400, previous: null },
+  tooManyVisits: false,
   conversion: { rate: 0.035, buyers: 14, visitors: 400 },
   averageOrderCents: 8814,
   stubsPerOrder: 2.5,
@@ -63,6 +64,7 @@ const FIXTURE: OverviewResponse = {
     { id: 'ord_9', at: '2026-11-03T18:00:00Z', stubs: 2, cents: 1598, state: 'paid', downloaded: true },
     { id: 'ord_8', at: '2026-11-02T18:00:00Z', stubs: 1, cents: 899, state: 'refunded', downloaded: null },
   ],
+  buyersBySource: null,
 };
 
 function renderAt(path: string) {
@@ -90,6 +92,24 @@ beforeEach(() => {
 });
 
 describe('Overview page', () => {
+  it('shows where buyers came from when the server sends it, and nothing when it does not', async () => {
+    serve({
+      ...FIXTURE,
+      buyersBySource: [{ source: 'google', label: 'Google', sessions: 50, started: 20, buyers: 4, revenueCents: 7000 }],
+    });
+    renderAt('/admin');
+    expect(await screen.findByText('Where buyers came from')).toBeTruthy();
+    expect(screen.getByText('Google')).toBeTruthy();
+    expect(screen.getByText(formatCents(7000))).toBeTruthy();
+  });
+
+  it('leaves the buyers card out when buyersBySource is null', async () => {
+    serve();
+    renderAt('/admin');
+    await screen.findByText(formatCents(FIXTURE.revenueCents.value));
+    expect(screen.queryByText('Where buyers came from')).toBeNull();
+  });
+
   it('shows six tiles with formatted values and no arrow when there is no earlier figure', async () => {
     serve();
     renderAt('/admin');
@@ -132,6 +152,18 @@ describe('Overview page', () => {
     renderAt('/admin');
     await screen.findByText(formatCents(FIXTURE.revenueCents.value));
     expect(screen.getAllByText('Visitor data is kept for 90 days.')).toHaveLength(2);
+  });
+
+  it('shows dashes and one caption when the range holds too many visits to count live', async () => {
+    serve({ ...FIXTURE, visitors: null, funnel: null, buyersBySource: null, tooManyVisits: true, conversion: { rate: null, buyers: 0, visitors: 0 } });
+    renderAt('/admin');
+    await screen.findByText(formatCents(FIXTURE.revenueCents.value));
+    expect(screen.getAllByText('Too many visits in this range to count live.')).toHaveLength(1);
+    expect(screen.queryByText('Visitor data is kept for 90 days.')).toBeNull();
+    const funnel = screen.getByRole('heading', { name: 'Funnel' }).parentElement as HTMLElement;
+    expect(within(funnel).getByText('—')).toBeTruthy();
+    const buyers = screen.getByRole('heading', { name: 'Where buyers came from' }).parentElement as HTMLElement;
+    expect(within(buyers).getByText('—')).toBeTruthy();
   });
 
   it('links the latest orders to their pages and names the status', async () => {
