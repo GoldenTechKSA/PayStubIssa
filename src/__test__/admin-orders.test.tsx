@@ -9,6 +9,11 @@ import App from '../components/app';
 import { formatCents, formatWhen } from '../components/admin/format';
 import type { OrderDetailResponse, OrdersListResponse } from '../components/admin/api-types';
 
+// Each test renders the whole app and clicks through MUI controls with userEvent.
+// Alone that takes about a second, but on a loaded CI runner one test passed Jest's
+// default 5 s limit and stopped a production deploy (2026-12-03).
+jest.setTimeout(20000);
+
 type Reply = { status: number; type?: string; body?: unknown };
 let routes: Record<string, Reply>;
 let calls: string[];
